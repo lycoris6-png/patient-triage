@@ -944,6 +944,9 @@ const SIGNAL_ROW_STORAGE_KEY = 'patient-triage-signal-row';
 const TASK_SNOOZE_MS = 60 * 60 * 1000;
 const SAME_PATIENT_BOOST_MS = 30 * 60 * 1000;
 const isTaskSnoozed = (task, nowMs = Date.now()) => !!task?.snoozedAt && nowMs - task.snoozedAt < TASK_SNOOZE_MS;
+// 次の一手の「カルテを書く」: 患者ごとの仮タスク。patient.tasks には足さず、カルテチェック(chartedDate)で完了を記録する
+const CHART_TASK_PREFIX = 'chart-note:';
+const isChartTaskId = id => String(id || '').startsWith(CHART_TASK_PREFIX);
 const SPOTLIGHT_MODE_STORAGE_KEY = 'patient-triage-spotlight-mode';
 const HEADER_BACKDROP_MODES = ['auto', 'morning', 'day', 'evening', 'night'];
 const HEADER_BACKDROP_LABELS = {
@@ -8727,7 +8730,7 @@ function HearthSection({
   const flame = !items.length ? '🪵' : litCount === 0 ? '🪵' : litCount >= items.length ? '🔥🔥' : '🔥';
   const slotItems = items.filter(item => item.slot === nowSlot);
   const slotLit = slotItems.some(item => todayEntry[item.id]);
-  const status = !items.length ? '薪がまだありません。「薪を編集」から足せます。' : dutyToday && litCount === 0 ? '当直の日。火は預かっておきます。できたら🌱だけ、できなくても減点なし。' : workScope ? slotLit ? '火は入った。この勢いで、もう1件だけ。' : slotItems.length ? hearthSlotMeta(nowSlot).prompt : 'この時間帯の薪はありません。' : litCount === 0 ? 'まだ火種のまま。いちばん小さい薪1本でいい。' : litCount >= items.length ? 'ぜんぶ燃えてる。今日はもう合格です。' : '火がついてる。ここでやめても今日は合格。';
+  const status = !items.length ? '薪がまだありません。「薪を編集」から足せます。' : dutyToday && litCount === 0 ? '今日はSkip。火は預かっておきます。できたら🌱だけ、できなくても減点なし。' : workScope ? slotLit ? '火は入った。この勢いで、もう1件だけ。' : slotItems.length ? hearthSlotMeta(nowSlot).prompt : 'この時間帯の薪はありません。' : litCount === 0 ? 'まだ火種のまま。いちばん小さい薪1本でいい。' : litCount >= items.length ? 'ぜんぶ燃えてる。今日はもう合格です。' : '火がついてる。ここでやめても今日は合格。';
   const startEdit = item => {
     setEditingId(item ? item.id : 'new');
     setDraft(item ? {
@@ -9042,8 +9045,11 @@ function HearthSection({
     onClick: onToggleOpen,
     style: {
       display: 'flex',
+      // 375px幅で「仕事の火入れ」+タグ+7日の記録が1行に収まらないので、右端の記録は折り返して下の段へ
+      flexWrap: 'wrap',
       alignItems: 'center',
-      gap: 8,
+      columnGap: 8,
+      rowGap: 4,
       padding: '12px 16px',
       cursor: 'pointer',
       background: 'rgba(245,158,11,.08)'
@@ -9055,13 +9061,15 @@ function HearthSection({
   }), React.createElement("strong", {
     style: {
       fontSize: 14,
-      color: 'var(--text)'
+      color: 'var(--text)',
+      whiteSpace: 'nowrap'
     }
   }, flame, workScope ? ' 仕事の火入れ' : ' たき火'), React.createElement("span", {
     className: "tag",
     style: {
       background: 'rgba(245,158,11,.18)',
-      color: 'var(--text)'
+      color: 'var(--text)',
+      whiteSpace: 'nowrap'
     }
   }, "今日 ", litCount, "/", items.length), React.createElement("span", {
     style: {
@@ -9071,7 +9079,7 @@ function HearthSection({
       color: 'var(--text-3)',
       whiteSpace: 'nowrap'
     }
-  }, weekDutyOff ? `当直のぞく${7 - weekDutyOff}日で` : 'この7日で', weekLit, "日")), open && React.createElement("div", {
+  }, weekDutyOff ? `Skipのぞく${7 - weekDutyOff}日で` : 'この7日で', weekLit, "日")), open && React.createElement("div", {
     style: {
       padding: '10px 16px 14px',
       borderTop: '1px solid var(--border)',
@@ -9102,7 +9110,7 @@ function HearthSection({
     type: "button",
     onClick: onToggleDuty,
     "aria-pressed": dutyToday,
-    title: "当直の日は、おやすみ日数にも「7日のうち」にも数えません",
+    title: "休日・当直など。Skipした日は、おやすみ日数にも「7日のうち」にも数えません",
     style: {
       padding: '4px 10px',
       borderRadius: 99,
@@ -9114,7 +9122,7 @@ function HearthSection({
       cursor: 'pointer',
       whiteSpace: 'nowrap'
     }
-  }, dutyToday ? '✓ 🏥 今日は当直' : '🏥 今日は当直') : null, editing && editingId === null && items.length < HEARTH_ITEM_LIMIT ? React.createElement("button", {
+  }, dutyToday ? '✓ 今日はSkip' : '今日はSkip') : null, editing && editingId === null && items.length < HEARTH_ITEM_LIMIT ? React.createElement("button", {
     className: "btn-sm",
     onClick: () => startEdit(null),
     style: {
@@ -14752,6 +14760,24 @@ function PatientTriage() {
     patientPlanned: getPri(p) === 'planned',
     patientAlerts: getPatientAlerts(p)
   }))), [activePatients]);
+  // 次の一手に混ぜる「カルテを書く」。ぺいとりの受け持ち(予定入院・サブを除く)で、今日まだカルテチェックが付いていない患者ぶん
+  const chartTaskDay = todayStr();
+  const chartTasks = useMemo(() => isDailyMode ? [] : activePatients.filter(p => isRoundTarget(p) && p.role !== 'sub' && !isCheckedToday(p, 'chart')).map(p => ({
+    id: CHART_TASK_PREFIX + p.id,
+    title: '📝 カルテを開いて書く',
+    type: 'docs',
+    estimate: '5',
+    scheduledTime: null,
+    status: 'todo',
+    chartTask: true,
+    patientId: p.id,
+    patientName: p.name,
+    patientPriority: getPri(p),
+    patientSub: false,
+    patientPlanned: false,
+    patientAlerts: getPatientAlerts(p)
+  })), [activePatients, isDailyMode, chartTaskDay]);
+  const chartSnoozeRef = React.useRef({});
   const visibleFlatTasks = useMemo(() => erOnly && !isDailyMode ? flatTasks.filter(t => t.patientPriority === 'er') : wardOnly && !isDailyMode ? flatTasks.filter(t => t.patientPriority !== 'er') : flatTasks, [flatTasks, erOnly, wardOnly, isDailyMode]);
   const stuckTasks = useMemo(() => flatTasks.filter(t => t.status === 'stuck'), [flatTasks]);
   const openTaskCount = useMemo(() => flatTasks.filter(t => t.status !== 'done' && !isFutureReserved(t)).length, [flatTasks]);
@@ -15545,6 +15571,20 @@ function PatientTriage() {
     });
   };
   const completeTask = (patientId, taskId) => {
+    if (isChartTaskId(taskId)) {
+      // 次の一手の「カルテを書く」: タスクではなくカルテチェックとして記録する(完了数には数えない)
+      // 続けてその患者のタスクが出るよう、直前に触った患者として覚える
+      lastWorkedPatientRef.current = {
+        id: patientId,
+        at: Date.now()
+      };
+      const target = activePatients.find(p => p.id === patientId);
+      if (target && !isCheckedToday(target, 'chart')) {
+        rememberUndo('カルテ記載');
+        toggleChecked('chart', patientId);
+      }
+      return;
+    }
     rememberUndo('タスク完了');
     lastWorkedPatientRef.current = {
       id: patientId,
@@ -16527,10 +16567,15 @@ function PatientTriage() {
   // 2. なければ、直前に完了した患者(30分以内)に残りがあればそこから選ぶ
   // 3. 残りは重み付きのくじ引き。ER・高、時刻が近いもの、着手中を出やすくする
   // 4. 「あとで」を押したタスクはしばらく出にくくする。すきまタスクも控えめな重みで混ぜる
+  // 5. 患者ごとの「カルテを書く」も候補に入れ、カルテ → その患者のタスク、の順に出す(時刻超過のタスクだけは先)
   const suggestNext = (lowEnergy = focusMode) => {
     const nowMs = Date.now();
     const recentPatient = lastWorkedPatientRef.current && nowMs - lastWorkedPatientRef.current.at < SAME_PATIENT_BOOST_MS ? lastWorkedPatientRef.current.id : '';
-    let patientPool = flatTasks.filter(t => (t.status === 'todo' || t.status === 'doing') && !t.patientPlanned && !isFutureReserved(t));
+    const chartPool = chartTasks.map(t => chartSnoozeRef.current[t.patientId] ? {
+      ...t,
+      snoozedAt: chartSnoozeRef.current[t.patientId]
+    } : t);
+    let patientPool = [...chartPool, ...flatTasks.filter(t => (t.status === 'todo' || t.status === 'doing') && !t.patientPlanned && !isFutureReserved(t))];
     if (erOnly) patientPool = patientPool.filter(t => t.patientPriority === 'er');
     if (wardOnly) patientPool = patientPool.filter(t => t.patientPriority !== 'er');
     let generalPool = erOnly ? [] : activeGeneralTasks.filter(t => t.status === 'todo' || t.status === 'doing');
@@ -16619,6 +16664,15 @@ function PatientTriage() {
         break;
       }
     }
+    // カルテを開く → 書く → その患者のタスク、の順にしたいので、患者のタスクを引いたら先にその患者のカルテを出す
+    // (時刻超過のタスクは待たせない。「別の」で外したカルテは候補から抜けているので戻ってこない)
+    if (!critical.length && !pick.general && !pick.task.chartTask) {
+      const chartFirst = items.find(({
+        task,
+        general
+      }) => !general && task.chartTask && task.patientId === pick.task.patientId && !isTaskSnoozed(task, nowMs));
+      if (chartFirst) pick = chartFirst;
+    }
     if (pick.general) {
       setSuggestion({
         task: {
@@ -16639,6 +16693,14 @@ function PatientTriage() {
   const snoozeSuggestedTask = () => {
     const task = suggestion?.task;
     if (!task || suggestion.fromStuck) return;
+    if (task.chartTask) {
+      // カルテは保存先のタスクが無いので、「あとで」はこの画面を開いている間だけ覚えておく
+      chartSnoozeRef.current = {
+        ...chartSnoozeRef.current,
+        [task.patientId]: Date.now()
+      };
+      return;
+    }
     if (suggestion.fromGeneral) updateGeneralTask(task.id, {
       snoozedAt: Date.now()
     });else updateTask(task.patientId, task.id, {
@@ -16699,7 +16761,8 @@ function PatientTriage() {
     const visibleTaskPool = erOnly && !isDailyMode ? flatTasks.filter(task => task.patientPriority === 'er') : wardOnly && !isDailyMode ? flatTasks.filter(task => task.patientPriority !== 'er') : flatTasks;
     const remainingPatients = visibleTaskPool.filter(task => isActionableTask(task) && !(task.id === suggestion.task.id && task.patientId === suggestion.task.patientId)).length;
     const remainingGeneral = activeGeneralTasks.filter(task => isActionableTask(task) && !(suggestion.fromGeneral && task.id === suggestion.task.id)).length;
-    return remainingPatients + (erOnly && !isDailyMode ? 0 : remainingGeneral) === 0;
+    const remainingCharts = chartTasks.filter(task => task.id !== suggestion.task.id && (!erOnly || task.patientPriority === 'er')).length;
+    return remainingPatients + remainingCharts + (erOnly && !isDailyMode ? 0 : remainingGeneral) === 0;
   };
   const celebrateSuggestedClear = clear => {
     if (!clear) return;
@@ -16767,10 +16830,10 @@ function PatientTriage() {
   useEffect(() => {
     if (!spotlightActive || suggestion?.empty) return;
     const task = suggestion?.task;
-    const live = !task ? null : suggestion.fromGeneral ? activeGeneralTasks.find(t => t.id === task.id) : flatTasks.find(t => t.id === task.id && t.patientId === task.patientId);
+    const live = !task ? null : suggestion.fromGeneral ? activeGeneralTasks.find(t => t.id === task.id) : task.chartTask ? chartTasks.find(t => t.id === task.id) : flatTasks.find(t => t.id === task.id && t.patientId === task.patientId);
     if (live && ['todo', 'doing', 'stuck'].includes(live.status)) return;
     suggestNext(false);
-  }, [spotlightActive, suggestion, flatTasks, activeGeneralTasks]);
+  }, [spotlightActive, suggestion, flatTasks, chartTasks, activeGeneralTasks]);
   useEffect(() => {
     if (!spotlightPatientId) return;
     setActiveExpandedPatients(prev => prev[spotlightPatientId] ? prev : {
