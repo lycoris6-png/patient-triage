@@ -14358,21 +14358,124 @@ function aiSnapshot(work, daily, plans, load, selected, patientRows = []) {
     plans: plans.filter(t => selected.includes('p/' + t.key)).map(t => ({ agent: t.agent, title: t.title, deadline: t.deadline }))
   }, null, 2);
 }
-function AiCenter({ state, setState, work, daily, general, load, patientOptions = [], patientTotal = 0, accept, close }) {
+// 送信許可と共有範囲は端末ごとに保持し、GASやバックアップに含めない。
+const TODAY_SCOPE_KEY = 'peitori-ai-today-scope-v1';
+const TODAY_WRITE_KEY = 'peitori-ai-today-last-write';
+function readTodayScope() {
+  const saved = loadLocal(TODAY_SCOPE_KEY);
+  const selected = Array.isArray(saved?.selected) ? saved.selected.filter(k => typeof k === 'string') : [];
+  const patientChoices = Object.fromEntries(Object.entries(saved?.patientChoices || {}).filter(([, v]) => ['summary', 'text'].includes(v)));
+  return { selected, patientChoices, auto: saved?.auto === true && !!(selected.length || Object.keys(patientChoices).length) };
+}
+function todayElapsed(at) {
+  const mins = Math.max(0, Math.floor((Date.now() - at) / 60000));
+  if (!mins) return '1分以内';
+  if (mins < 60) return mins + '分前';
+  return mins < 1440 ? Math.floor(mins / 60) + '時間' + mins % 60 + '分前' : Math.floor(mins / 1440) + '日前';
+}
+const todayContent = body => JSON.stringify({ ...JSON.parse(body), generatedAt: null });
+async function todayDigest(content) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
+  return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('');
+}
+function useTodaySync(loaded, data) {
+  const { useEffect, useState, useRef } = React;
+  const [scope, setScope] = useState(readTodayScope);
+  const [lastWrite, setLastWrite] = useState(() => loadLocal(TODAY_WRITE_KEY));
+  const [error, setError] = useState('');
+  const [writing, setWriting] = useState(false);
+  const lock = useRef(false);
+  const bridge = window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.PeitoriDrive : null;
+  const persist = next => {
+    if (!saveLocal(TODAY_SCOPE_KEY, next)) {
+      removeLocal(TODAY_SCOPE_KEY);
+      setScope({ ...next, auto: false });
+      setError('共有設定を保存できません。端末の空き容量を確認してください。');
+      return false;
+    }
+    setScope(next);
+    setError('');
+    return true;
+  };
+  const edit = patch => persist({ ...scope, ...patch, auto: false });
+  const stop = () => edit({});
+  const snapshot = () => aiSnapshot(data.work, data.daily, data.plans, data.load, scope.selected, aiPatientSnapshot(data.patientOptions, scope.patientChoices));
+  const content = loaded && scope.auto && bridge && data ? todayContent(snapshot()) : '';
+  const write = async (body, cleared = false, automatic = false, enable = false) => {
+    if (lock.current) throw Error('更新中です。少し待ってください');
+    if (!bridge) throw Error('Android版でTODAYに接続してください');
+    if (new TextEncoder().encode(body).length > 262144) throw Error('選択を減らしてください');
+    lock.current = true;
+    setWriting(true);
+    try {
+      if (cleared && !stop()) throw Error('自動更新を停止できませんでした。端末の空き容量を確認してください');
+      const digest = await todayDigest(todayContent(body));
+      if (automatic && (!readTodayScope().auto || document.hidden)) return;
+      await bridge.exchange({ slot: 'TODAY', snapshot: body });
+      const stamp = { at: Date.now(), cleared, digest };
+      saveLocal(TODAY_WRITE_KEY, stamp);
+      setLastWrite(stamp);
+      setError('');
+      if (enable && !persist({ ...scope, auto: true })) return '書き込みましたが、自動更新を開始できませんでした';
+      return (cleared ? '共有内容を空にしました。' : enable ? '自動更新を開始しました。' : '書き込みました。') + 'Driveへの反映は同期後です';
+    } finally {
+      lock.current = false;
+      setWriting(false);
+    }
+  };
+  useEffect(() => {
+    if (!content || writing) return;
+    let cancelled = false;
+    let timer;
+    const check = async () => {
+      if (cancelled || document.hidden) return;
+      try {
+        const digest = await todayDigest(content);
+        if (cancelled || document.hidden) return;
+        if (digest === lastWrite?.digest) {
+          setError('');
+          return;
+        }
+        await write(snapshot(), false, true);
+      } catch (e) {
+        setError('自動更新に失敗しました。' + (e.message || '接続を確認してください'));
+      }
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(check, error ? 60000 : 4000);
+    };
+    schedule();
+    document.addEventListener('visibilitychange', schedule);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', schedule);
+    };
+  }, [content, writing, lastWrite?.digest, error]);
+  return { scope, edit, stop, lastWrite, write, error, writing };
+}
+function AiCenter({ sync, state, setState, work, daily, general, load, patientOptions = [], patientTotal = 0, accept, close }) {
   const { useState, useEffect } = React;
   const h = React.createElement;
   const [linked, setLinked] = useState({});
   const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState('');
-  const [selected, setSelected] = useState([]);
+  const { selected, patientChoices, auto } = sync.scope;
+  const { lastWrite } = sync;
+  const updateScope = patch => {
+    setPreview('');
+    setInfo(auto ? '範囲を変更したため自動更新を停止しました。内容を確認して再開できます。' : '');
+    sync.edit(patch);
+  };
+  const setSelected = fn => updateScope({ selected: fn(selected) });
   const [paste, setPaste] = useState('');
   const [preview, setPreview] = useState('');
   const [tab, setTab] = useState('受信箱');
-  const [patientChoices, setPatientChoices] = useState({});
   const patientRows = aiPatientSnapshot(patientOptions, patientChoices);
   const choosePatient = (key, value) => {
     setPreview('');
-    setPatientChoices(prev => ({ ...prev, [key]: value }));
+    updateScope({ patientChoices: { ...patientChoices, [key]: value } });
   };
   const bridge = window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.PeitoriDrive : null;
   useEffect(() => {
@@ -14387,11 +14490,11 @@ function AiCenter({ state, setState, work, daily, general, load, patientOptions 
   const row = { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' };
   const card = { ...grid, padding: 12, borderRadius: 12, background: 'var(--surface-2)' };
   const btn = (name, fn, active = false) => h('button', {
-    type: 'button', className: 'btn-sm', disabled: busy, onClick: fn,
+    type: 'button', className: 'btn-sm', disabled: busy || sync.writing, onClick: fn,
     style: { padding: '8px 10px', fontSize: 13, minHeight: 38, fontWeight: 700, color: active ? 'var(--accent)' : 'var(--text)', border: '1px solid var(--border)', background: 'var(--surface)' }
   }, name);
   const check = (key, label) => h('label', { key, style: { padding: 5 } }, h('input', {
-    type: 'checkbox', checked: selected.includes(key),
+    type: 'checkbox', disabled: busy || sync.writing, checked: selected.includes(key),
     onChange: () => { setPreview(''); setSelected(old => old.includes(key) ? old.filter(v => v !== key) : [...old, key]); }
   }), ' ' + label);
   const receive = rows => {
@@ -14447,22 +14550,50 @@ function AiCenter({ state, setState, work, daily, general, load, patientOptions 
           [2, 5, 10, 15, 30].map(m => h('option', { key: m, value: m }, m + '分'))));
     }),
     h('div', { style: row }, btn('承認して追加', () => run(() => decide(t, true)), true), btn('見送る', () => run(() => decide(t, false))))));
+  const groups = [
+    ['わーとり（未完了の小タスクも含む）', work.map(t => ['w/' + t.id, t.title])],
+    ['でいとり（一般タスク）', daily.map(t => ['d/' + t.id, t.title])],
+    ['承認した計画', state.plans.map(t => ['p/' + t.key, t.title])]
+  ];
+  const keys = ['load', ...groups.flatMap(([, items]) => items.map(([key]) => key))];
+  const count = keys.filter(key => selected.includes(key)).length + patientRows.length;
+  const choicesFor = scope => scope ? Object.fromEntries(patientOptions.map(p => [p.key, scope])) : {};
+  const setPatientsScope = scope => updateScope({ patientChoices: choicesFor(scope) });
+  const selectAll = scope => updateScope({ selected: scope ? keys : [], patientChoices: choicesFor(scope) });
   const snapshot = () => aiSnapshot(work, daily, state.plans, load, selected, patientRows);
+  const writeToday = async (body, cleared, enable = false) => {
+    const message = await sync.write(body, cleared, false, enable);
+    setPreview('');
+    return message;
+  };
+  const clearToday = () => run(async () => {
+    if (!await appConfirm({
+      title: 'Driveの共有内容を空にしますか？',
+      message: '自動更新を停止し、Peitori_TODAY.txt を空の一覧で上書きします。アプリのタスクやAIがすでに読み取った情報は消えません。',
+      confirmText: '空にする', cancelText: 'キャンセル'
+    })) return '変更しませんでした';
+    return writeToday(aiSnapshot([], [], [], {}, []), true);
+  });
   const patientSection = h('details', null,
     h('summary', null, 'ぺいとり（患者別）　' + patientRows.length + '人選択中'),
     h('div', { style: card },
       h('small', null, '先頭の半角数字3桁で、回診・カルテの済未、残件数、見積時間、タスクの種類を共有します。保留・未来の予約は除きます。'),
       h('small', null, '番号や本文から個人が分かる場合があります。本文はそのまま送られます。Driveの共有範囲とプレビューを確認してください。'),
+      patientOptions.length > 0 && h('div', { style: row },
+        btn('全員の進捗のみ', () => setPatientsScope('summary')),
+        btn('全員の本文も含める', () => setPatientsScope('text')),
+        btn('患者の選択を解除', () => setPatientsScope(''))),
       patientTotal > patientOptions.length && h('small', null, '先頭3桁の不足や重複などで対象外　' + (patientTotal - patientOptions.length) + '人'),
       ...patientOptions.map(row => h('label', { key: row.key, style: { ...grid, gap: 6 } },
         h('strong', null, row.code + '　残り' + row.count + '件・' + row.minutes + '分'),
-        h('select', { className: 'inp', value: patientChoices[row.key] || '', 'aria-label': row.code + 'の共有範囲',
+        h('select', { className: 'inp', disabled: busy || sync.writing, value: patientChoices[row.key] || '', 'aria-label': row.code + 'の共有範囲',
           onChange: e => choosePatient(row.key, e.target.value)
         }, h('option', { value: '' }, '共有しない'), h('option', { value: 'summary' }, '進捗のみ'), h('option', { value: 'text' }, '本文も含める')))),
-      patientRows.length > 0 && btn('患者の選択をすべて解除', () => { setPreview(''); setPatientChoices({}); })));
+      h('small', null, '選択した患者　' + patientRows.length + '人')));
+  const previewCurrent = !!preview && count > 0 && JSON.stringify({ ...JSON.parse(preview), generatedAt: null }) === JSON.stringify({ ...JSON.parse(snapshot()), generatedAt: null });
   useEffect(() => {
-    if (preview && JSON.stringify(JSON.parse(preview).patients || []) !== JSON.stringify(patientRows)) setPreview('');
-  }, [preview, patientRows]);
+    if (preview && !previewCurrent) setPreview('');
+  }, [preview, previewCurrent]);
   const inbox = h('div', { style: grid },
     aiAgents.some(a => linked[a]) ? btn('Driveから受信', pull, true) : '「接続」で受信ファイルを選ぶか、下にJSONを貼り付けてください。',
     h('details', null, h('summary', null, 'JSONを貼り付ける'),
@@ -14470,27 +14601,50 @@ function AiCenter({ state, setState, work, daily, general, load, patientOptions 
       btn('受信箱に入れる', () => run(() => { const msg = receive(parseProposals(paste)); setPaste(''); return msg; }))),
     h('strong', null, '未確認 ' + pending.length + '件'), ...pending, pending.length > 1 && btn('重複を除いてまとめて承認', approveBatch));
   const output = h('div', { style: grid },
-    '選んだ項目だけでTODAYを置き換えます。患者情報がタイトルや計画に含まれていないか確認してください。',
+    h('div', { style: card },
+      h('strong', null, 'Peitori_TODAY.txt　自動更新 ' + (auto ? 'ON' : 'OFF')),
+      lastWrite?.at ? h('small', null, 'この端末の最終書き込み　' + todayElapsed(lastWrite.at) + '（' + new Date(lastWrite.at).toLocaleString('ja-JP') + '）' + (lastWrite.cleared ? '・空にしました' : '')) : h('small', null, 'この端末ではまだ書き込んでいません'),
+      sync.error && h('strong', { role: 'alert' }, sync.error),
+      sync.writing && h('span', null, '書き込み中…'),
+      linked.TODAY && count > 0 && btn('選択中の範囲で今すぐ更新', () => run(() => writeToday(snapshot(), false)), true),
+      auto && btn('自動更新を停止', () => { sync.stop(); setInfo('自動更新を停止しました。Driveの内容は残ります。'); }),
+      h('small', null, auto
+        ? 'アプリ使用中は変更から約4秒後に反映。再起動・復帰時にも確認します。対象がなくなると空の一覧を反映します。共有範囲の編集で自動更新は停止します。'
+        : '選択をこの端末に記憶します。自動更新は「送信内容を確認」から開始できます。'),
+      h('small', null, '新規の患者・仕事・日常タスク・計画は自動選択しません。選択した仕事の小タスクや、本文を許可した患者の新しいタスクも共有されます。'),
+      !linked.TODAY && h('small', null, 'Driveを更新するには「接続」でTODAYを選択してください。')),
+    h('div', { style: row },
+      btn('全選択（患者は進捗のみ）', () => selectAll('summary')),
+      patientOptions.length > 0 && btn('全選択（患者の本文も含む）', () => selectAll('text')),
+      btn('全選択を解除', () => selectAll(''))),
+    h('strong', null, '選択中 ' + count + '件 ／ 患者 ' + patientRows.length + '人（本文あり ' + patientOptions.filter(p => patientChoices[p.key] === 'text').length + '人）'),
     check('load', '業務全体の件数・見積分数・帰宅目標のみ'),
     patientSection,
-    h('details', null, h('summary', null, 'わーとり（未完了の小タスクも含む）'), h('div', { style: grid }, work.map(t => check('w/' + t.id, t.title)))),
-    h('details', null, h('summary', null, 'でいとり（一般タスク）'), h('div', { style: grid }, daily.map(t => check('d/' + t.id, t.title)))),
-    h('details', null, h('summary', null, '承認した計画'), h('div', { style: grid }, state.plans.map(t => check('p/' + t.key, t.title)))),
-    btn(selected.length || patientRows.length ? '送信内容を確認' : '共有内容を空にするプレビュー', () => setPreview(snapshot())),
-    preview && h('div', { style: card }, h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 12 } }, preview),
-      linked.TODAY && btn('この内容でDriveを更新', () => run(async () => {
-        if (new TextEncoder().encode(preview).length > 262144) throw Error('選択を減らしてください');
-        await bridge.exchange({ slot: 'TODAY', snapshot: preview });
-        setPreview('');
-        return 'ファイルに書き込みました。Driveへの反映は同期後です';
-      }), true),
-      btn('コピー', () => run(async () => { await navigator.clipboard.writeText(preview); return 'コピーしました'; }))));
+    ...groups.map(([label, items]) => h('details', { key: label },
+      h('summary', null, label + '　' + items.filter(([key]) => selected.includes(key)).length + '/' + items.length),
+      h('div', { style: grid }, items.length > 0 && h('div', { style: row },
+        btn('すべて選択', () => { setPreview(''); setSelected(prev => [...new Set([...prev, ...items.map(([key]) => key)])]); }),
+        btn('選択解除', () => { setPreview(''); setSelected(prev => prev.filter(key => !items.some(([k]) => k === key))); })),
+      ...items.map(([key, title]) => check(key, title))))),
+    count ? btn('送信内容を確認', () => setPreview(snapshot()), true) : h('small', null, auto ? '現在の共有対象は0件です。自動更新で空の一覧を反映します。' : '送信したい項目を選んでください。選択操作だけではDriveは変わりません。'),
+    previewCurrent && h('div', { style: card },
+      h('strong', null, '送信前の確認'),
+      '本文や計画に個人情報が含まれていないか確認してください。',
+      h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 12 } }, preview),
+      linked.TODAY && !auto && btn('この内容で更新し、自動更新を開始', () => run(() => writeToday(preview, false, true)), true),
+      linked.TODAY && btn('この内容でDriveを更新', () => run(() => writeToday(preview, false)), true),
+      btn('コピー', () => run(async () => { await navigator.clipboard.writeText(preview); return 'コピーしました'; }))),
+    linked.TODAY && h('details', { style: { borderTop: '1px solid var(--border)', paddingTop: 10 } },
+      h('summary', null, 'Driveの共有内容を管理'),
+      btn('Peitori_TODAY.txt の共有内容を空にする', clearToday)));
   const setup = h('div', { style: grid },
     bridge ? 'ファイル選択画面でGoogle Drive → マイドライブ → Peitori_AI を開き、同名のファイルを選択。TODAYは送信用、残りは受信用です。解除してもDriveの内容は残ります。' : 'Android版でDriveに接続できます。ここではコピーと貼り付けを使えます。',
     ...['TODAY', ...aiAgents].map(slot => h('div', { key: slot, style: card }, 'Peitori_' + slot + '.txt' + (linked[slot] ? ' ✓ 選択済み' : ''),
       bridge && h('div', { style: row }, btn('選択', () => run(async () => {
+        if (slot === 'TODAY') sync.stop();
         await bridge.choose({ slot }); setLinked(await bridge.status()); return slot + 'を選択しました';
       })), linked[slot] && btn('解除', () => run(async () => {
+        if (slot === 'TODAY') sync.stop();
         await bridge.disconnect({ slot }); setLinked(await bridge.status()); return slot + 'を解除しました';
       }))))));
   const log = h('div', { style: grid }, h('strong', null, '承認した行動計画'),
@@ -18391,6 +18545,14 @@ function PatientTriage() {
     const charts = patients.filter(p => isRoundTarget(p) && !isCheckedToday(p, 'chart')).length;
     return { count: tasks.length + charts, minutes: tasks.reduce((sum, t) => sum + plannedMinutes(t, planner), charts * Number(chartMinutes)), leave: leaveActive?.time || '' };
   };
+  const todayData = useMemo(() => ({
+    work: workItems.filter(t => !['done', 'abandoned'].includes(t.status)),
+    daily: dailyGeneralTasks.filter(t => t.status !== 'done'),
+    plans: exchange.plans,
+    patientOptions: aiPatientOptions(patients, planner, chartMinutes),
+    load: aiLoad()
+  }), [patients, planner, chartMinutes, generalTasks, workItems, dailyGeneralTasks, exchange.plans, leaveActive?.time, now]);
+  const todaySync = useTodaySync(loaded, todayData);
   const appTitle = isWorkMode ? 'わーとり！' : isDailyMode ? 'でいとり！' : 'ぺいとり！';
   const appSubtitle = isWorkMode ? '重たい仕事を、一手ずつ' : isDailyMode ? '日常タスクを今日の動ける形に分けるモード' : '患者さんと処置タスクを整理するモード';
   const nextModeTitle = nextAppMode(appMode) === 'daily' ? 'でいとり！に切り替え' : nextAppMode(appMode) === 'work' ? 'わーとり！に切り替え' : 'ぺいとり！に切り替え';
@@ -18675,7 +18837,7 @@ function PatientTriage() {
   }), activeTheme.label), React.createElement("button", {
     onClick: () => setAiOpen(true),
     style: { background: 'rgba(255,255,255,.16)', color: '#fff', border: '1px solid currentColor', borderRadius: 7, padding: '5px 8px', fontSize: 12 }
-  }, '🤖 AI連携' + (exchange.pending.length ? ' ' + exchange.pending.length : '')), React.createElement('button', {
+  }, '🤖 AI連携' + (todaySync.error ? ' ⚠' : todaySync.scope.auto ? ' ↻' : '') + (exchange.pending.length ? ' ' + exchange.pending.length : '')), React.createElement('button', {
     onClick: () => setWorkModeEnabled(v => !v),
     title: workModeEnabled ? 'わーとり！をタイトル切替から外す' : 'わーとり！をタイトル切替に追加',
     style: {
@@ -19982,10 +20144,9 @@ function PatientTriage() {
       padding: '8px 16px'
     }
   }, "\u5165\u529B\u3059\u308B"))))), aiOpen && React.createElement(AiCenter, {
-    state: exchange, setState: setExchange, work: workItems.filter(t => !['done', 'abandoned'].includes(t.status)),
-    daily: dailyGeneralTasks.filter(t => t.status !== 'done'), general: generalTasks.filter(t => t.status !== 'done'),
-    patientOptions: aiPatientOptions(patients, planner, chartMinutes), patientTotal: patients.length,
-    load: aiLoad(), accept: acceptAi, close: () => setAiOpen(false)
+    ...todayData, sync: todaySync, state: exchange, setState: setExchange,
+    general: generalTasks.filter(t => t.status !== 'done'), patientTotal: patients.length,
+    accept: acceptAi, close: () => setAiOpen(false)
   }), gasDialog && React.createElement(GasConfigDialog, {
     config: gasConfig,
     onSave: cfg => {
