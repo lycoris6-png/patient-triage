@@ -1403,6 +1403,7 @@ function CheckPanel({
     }
   }, meta.hint));
 }
+const chartMinuteOptions = ['1', '2', '3', '4', '5', '10', '15'];
 const estimateMinutes = task => Number.parseInt(task?.estimate, 10) || 0;
 const isLunchWindow = now => now.getHours() === 12 || now.getHours() === 13;
 const formatDuration = minutes => {
@@ -1523,6 +1524,7 @@ const normalizeWorkStep = (step = {}, parent = {}) => ({
   type: step.type || 'work',
   estimate: normalizeWorkEstimate(step.estimate),
   priority: normalizeWorkPriority(step.priority || parent.priority),
+  deadline: step.deadline || step.dueDate || '',
   status: normalizeWorkStepStatus(step.status),
   blockType: ['waiting', 'resistant'].includes(step.blockType) ? step.blockType : '',
   blockNote: String(step.blockNote || '').trim(),
@@ -2000,7 +2002,7 @@ function AppDialogHost() {
   }) : React.createElement("input", {
     className: "inp",
     ref: i === 0 ? focusRef : null,
-    type: f.type === 'number' ? 'number' : 'text',
+    type: f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text',
     inputMode: f.type === 'number' ? 'numeric' : undefined,
     value: values[f.key] || '',
     placeholder: f.placeholder || '',
@@ -3186,7 +3188,141 @@ function SpotlightBar({
     }
   }, "↻ もう一度")));
 }
+const dischargeStages = ['退院先把握', '家族・施設IC', '資料送付', '退院日決定', '退院前タスク'];
+const dischargeMarks = ['📍', '💬', '📨', '📅', '📋'];
+const patientToolStyle = {
+  display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minHeight: 30,
+  padding: '4px 9px', borderRadius: 9, background: 'var(--surface)', border: '1px solid var(--border)',
+  fontSize: 12, fontWeight: 700, color: 'var(--text-2)', whiteSpace: 'nowrap'
+};
+const patientPanelStyle = {
+  background: 'var(--surface-2)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 12, padding: 10
+};
+const patientDialogStyle = {
+  display: 'grid', gap: 12, maxWidth: 520, maxHeight: '86dvh', overflow: 'hidden',
+  fontSize: 14, color: 'var(--text)', lineHeight: 1.5
+};
+// null は未完了、空文字は完了日不明。旧「資料送付OK」は資料送付と同じ項目。旧待機は退院日とは別に保持する。
+const legacyCheck = (d, i) => Array.isArray(d?.checks) ? d.checks[i] ?? null : d?.stage === i + 1 ? '' : null;
+const oldWaiting = d => d?.waitingRecord ?? legacyCheck(d, 3);
+const dischargeSentDate = d => d?.sentDate ?? d?.permissionRecord ?? legacyCheck(d, 2);
+const dischargeChecks = p => {
+  const d = p.discharge;
+  return [legacyCheck(d, 0), legacyCheck(d, 1), dischargeSentDate(d), d?.decisionDate,
+    p.preDischargeDone ? d?.preDischargeDate || '' : null].map(v => typeof v === 'string' ? v : null);
+};
+const manualDischargeStart = d => !!(d?.started || d?.stage === 4 || d?.checks?.[3] != null);
+const autoDischargeStart = checks => checks.slice(1).some(v => v !== null);
+const dischargeReady = checks => checks.every(v => v !== null);
+const dischargeVisible = p => getPri(p) === 'low' && !p.discharge?.paused;
+const dischargeStarted = p => !p.discharge?.paused && (manualDischargeStart(p.discharge) || autoDischargeStart(dischargeChecks(p)));
+const dischargeBlocked = p => !!p.discharge?.blocker?.trim();
+const dischargeLabel = p => dischargeMarks[dischargeChecks(p).indexOf(null)] || '🧳';
+const dischargeHint = checks => dischargeReady(checks) ? '退院前待機' : '次は' + dischargeStages[checks.indexOf(null)];
+const dischargeStatus = p => {
+  const checks = dischargeChecks(p);
+  return dischargeHint(checks) + '・' + checks.filter(v => v !== null).length + '/5';
+};
+const dischargeRank = p => dischargeBlocked(p) ? 0 : !dischargeStarted(p) ? 1 : dischargeReady(dischargeChecks(p)) ? 3 : 2;
+function DischargeRow({ patient, open }) {
+  const h = React.createElement;
+  const d = patient.discharge || {};
+  const meta = [d.destination, d.plannedDate && '退院予定 ' + d.plannedDate, d.next].filter(Boolean);
+  return h('button', {
+    type: 'button', className: 'btn-sm', onClick: () => open(patient.id),
+    style: { ...patientPanelStyle, background: 'var(--surface)', display: 'grid', gap: 4, width: '100%', textAlign: 'left',
+      gridTemplateColumns: 'auto minmax(0, 1fr) auto', alignItems: 'center', fontSize: 13, whiteSpace: 'normal', overflowWrap: 'anywhere' }
+  }, h('span', { style: { fontSize: 17, paddingRight: 4 } }, dischargeLabel(patient)),
+  h('span', { style: { display: 'grid', gap: 3 } },
+    h('strong', null, patient.name + ' ｜ ' + dischargeStatus(patient)),
+    meta.length > 0 && h('span', { style: { fontSize: 12, color: 'var(--text-2)' } }, meta.join('・')),
+    dischargeBlocked(patient) && h('strong', { style: { color: 'var(--accent)' } }, '詰まり　' + d.blocker)),
+  h('span', { style: { color: 'var(--text-3)' } }, '›'));
+}
+function DischargeDialog({ patient, close, save }) {
+  const h = React.createElement;
+  const [draft, setDraft] = React.useState(() => ({
+    paused: !!patient.discharge?.paused,
+    started: manualDischargeStart(patient.discharge),
+    plannedDate: patient.discharge?.plannedDate || '',
+    checks: dischargeChecks(patient), destination: patient.discharge?.destination || '',
+    blocker: patient.discharge?.blocker || '', next: patient.discharge?.next || ''
+  }));
+  const initial = React.useRef(draft).current;
+  const changed = JSON.stringify(initial) !== JSON.stringify(draft);
+  const requestClose = async () => {
+    if (!changed || await appConfirm({ title: '退院戦略を保存せず閉じますか？', confirmText: '保存せず閉じる', cancelText: '編集に戻る' })) close();
+  };
+  const field = (key, label, placeholder) => h('label', { style: { display: 'grid', gap: 4 } }, label, h('input', {
+    className: 'inp', value: draft[key], placeholder, style: { fontSize: 16 },
+    onChange: e => setDraft({ ...draft, [key]: e.target.value })
+  }));
+  return h('div', { className: 'dialog-bg', onClick: e => { if (e.target === e.currentTarget) requestClose(); } },
+    h('div', { className: 'dialog', role: 'dialog', 'aria-modal': true, style: {
+      ...patientDialogStyle, gridTemplateRows: 'auto minmax(0, 1fr) auto'
+    } }, h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
+      h('strong', { style: { overflowWrap: 'anywhere' } }, '🏠 退院戦略 ｜ ' + patient.name),
+      h('button', { className: 'btn-sm', style: { ...patientToolStyle, flexShrink: 0, minHeight: 36 }, onClick: requestClose }, '✕ 閉じる')),
+    h('div', { style: { display: 'grid', overflowY: 'auto', gap: 10, padding: 4 } },
+      h('div', { style: { ...patientPanelStyle, display: 'grid', gap: 6 } },
+        h('button', {
+          type: 'button', className: 'btn-sm', style: { ...patientToolStyle, minHeight: 38, color: 'var(--accent)' },
+          onClick: () => setDraft(prev => ({ ...prev, paused: !prev.paused }))
+        }, draft.paused ? '退院調整を再開する' : '退院調整を中止する'),
+        h('small', { style: { color: 'var(--text-2)' } }, draft.paused
+          ? '中止中。記録を残し、マークと退院集計から外します。再開時は予定日とチェック内容を見直してください。'
+          : '中止すると記録を残したまま、マークと退院集計から外れます。')),
+      field('destination', '退院先', '自宅・転院・施設など'),
+      h('label', { style: { ...patientPanelStyle, display: 'flex', alignItems: 'center', gap: 6 } }, h('input', {
+        type: 'checkbox', checked: !draft.paused && (draft.started || autoDischargeStart(draft.checks)),
+        disabled: draft.paused || autoDischargeStart(draft.checks), style: { accentColor: 'var(--accent)' },
+        onChange: e => setDraft({ ...draft, started: e.target.checked })
+      }), '退院調整開始'),
+      !draft.paused && h('small', { style: { color: 'var(--text-2)' } }, '退院先把握だけなら開始前のままです。他の項目をチェックすると自動で開始します。'),
+      h('strong', { 'aria-live': 'polite' }, (draft.paused ? '中止中の記録' : dischargeReady(draft.checks) ? '🧳 退院前待機' : '実施した項目') + '　' + draft.checks.filter(v => v !== null).length + '/5'),
+      ...draft.checks.map((date, i) => {
+        const label = dischargeMarks[i] + ' ' + dischargeStages[i];
+        const update = value => setDraft(prev => ({ ...prev, checks: prev.checks.map((old, j) => i === j ? value : old) }));
+        return h('div', { key: i, style: {
+          display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6,
+          ...patientPanelStyle, padding: '6px 10px'
+        } }, h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, minHeight: 32, flex: '1 1 150px' } },
+          h('input', {
+            type: 'checkbox', checked: date !== null, style: { width: 19, height: 19, accentColor: 'var(--accent)' },
+            onChange: e => update(e.target.checked ? initial.checks[i] ?? dailyScheduleDate() : null)
+          }), label),
+        date !== null && h('label', { style: { fontSize: 12, maxWidth: '100%' } },
+          i === 3 ? '決定日 ' : date ? '実施日 ' : '日付未設定 ',
+          h('input', {
+            type: 'date', className: 'inp', 'aria-label': label + 'の実施日', value: date,
+            max: dailyScheduleDate(), style: { width: 156, maxWidth: '100%', fontSize: 16 },
+            onChange: e => update(e.target.value)
+          })),
+        i === 3 && date !== null && h('label', { style: { fontSize: 12, maxWidth: '100%' } }, '退院予定日 ',
+          h('input', { type: 'date', className: 'inp', value: draft.plannedDate,
+            style: { width: 156, maxWidth: '100%', fontSize: 16 },
+            onChange: e => setDraft({ ...draft, plannedDate: e.target.value }) })),
+        i === 4 && h('small', { style: { flexBasis: '100%', color: 'var(--text-2)' } },
+          'カルテ退院決定・退院前処方・退院後通院予約・サマリーまとめ'));
+      }),
+      oldWaiting(patient.discharge) !== null && h('small', null, '以前の退院前待機の記録　' + (oldWaiting(patient.discharge) || '日付未設定')),
+      field('blocker', '詰まり・返事待ち（解消したら空欄）', '例　施設からの折り返し待ち'),
+      field('next', '次の一手', dischargeHint(draft.checks)),
+      !draft.paused && h('small', null, '順不同で記録できます。すべて完了すると一覧に🧳が表示されます。')),
+    draft.checks.some(date => date && date > dailyScheduleDate())
+      ? h('strong', { role: 'alert' }, '実施日は今日以前の日付を選んでください')
+      : h('button', { className: 'btn-green', style: { minHeight: 44 }, onClick: () => save({
+        ...draft, checks: draft.checks.slice(0, 2), done: draft.checks[4] !== null,
+        sentDate: draft.checks[2],
+        decisionDate: draft.checks[3], plannedDate: draft.checks[3] === null ? '' : draft.plannedDate,
+        preDischargeDate: draft.checks[4], waitingRecord: oldWaiting(patient.discharge),
+        destination: draft.destination.trim(), blocker: draft.blocker.trim(), next: draft.next.trim(),
+        since: patient.discharge?.since || ''
+      }) }, draft.paused && !initial.paused ? '中止して保存' : !draft.paused && initial.paused ? '再開して保存' : '退院戦略を保存')));
+}
 function PatientCard({
+  onDischarge,
+  onReview,
   patient,
   expanded,
   onToggle,
@@ -3194,7 +3330,6 @@ function PatientCard({
   onSetPriority,
   onSetWard,
   onAdmissionDateChange,
-  onTogglePreDischargeDone,
   onMoveRole,
   onToggleAlert,
   onAddProblem,
@@ -4251,26 +4386,31 @@ function PatientCard({
       color: '#64748B'
     }
   }, "サブ");
-  const admissionChip = showPatientMeta && hospitalDay && React.createElement("span", {
-    title: `入院日 ${formatDateShort(patient.admissionDate)}`,
+  const editAdmissionDate = async e => {
+    e.stopPropagation();
+    const date = await appPrompt({
+      title: '入院日を編集', label: '入院日', type: 'date', defaultValue: patient.admissionDate || '',
+      confirmText: '保存', cancelText: 'キャンセル'
+    });
+    if (date !== null && date !== patient.admissionDate) onAdmissionDateChange(date);
+  };
+  const admissionChip = showPatientMeta && hospitalDay && React.createElement('button', {
+    type: 'button', onClick: editAdmissionDate,
+    title: '入院日を編集 ' + formatDateShort(patient.admissionDate),
+    'aria-label': '入院' + hospitalDay + '日目・入院日を編集',
+    style: { ...metaChipStyle, cursor: 'pointer', minHeight: 22, background: 'var(--surface-2)',
+      border: '1px solid var(--border)', color: 'var(--text-2)', fontWeight: 700 }
+  }, '入院' + hospitalDay + '日目');
+  const preDischargeChip = showPatientMeta && dischargeVisible(patient) && React.createElement(onDischarge ? 'button' : 'span', {
+    type: onDischarge ? 'button' : undefined,
+    onClick: onDischarge ? e => { e.stopPropagation(); onDischarge(patient.id); } : undefined,
+    title: '退院戦略・' + dischargeStatus(patient),
+    'aria-label': '退院戦略・' + dischargeStatus(patient) + (dischargeBlocked(patient) ? '・詰まりあり' : ''),
     style: {
-      ...metaChipStyle,
-      background: 'var(--surface-2)',
-      border: '1px solid var(--border)',
-      color: 'var(--text-3)',
-      fontWeight: 700
+      ...metaChipStyle, fontSize: 14, padding: '2px 5px', minHeight: 22, cursor: onDischarge ? 'pointer' : 'default',
+      background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)'
     }
-  }, `入院${hospitalDay}日目`);
-  const preDischargeChip = showPatientMeta && patient.preDischargeDone && React.createElement("span", {
-    title: "退院前手続き済",
-    style: {
-      ...metaChipStyle,
-      background: 'rgba(13,148,136,.10)',
-      border: '1px solid rgba(13,148,136,.30)',
-      color: '#0F766E',
-      fontWeight: 900
-    }
-  }, "退済");
+  }, dischargeLabel(patient));
   // 従来の見出し: 2段目に左詰めで並べ、長くなったら折り返す（右端からはみ出さない）
   const legacyMetaRow = !showSignalRow && (subChip || admissionChip || preDischargeChip || activeAlerts.length > 0 || unresolvedProblems.length > 0) && React.createElement("div", {
     style: {
@@ -4508,25 +4648,17 @@ function PatientCard({
       justifyContent: 'center',
       padding: '1px 6px'
     }
-  }, p.label)), showPatientMeta && React.createElement("input", {
-    type: "date",
-    value: patient.admissionDate || '',
-    onChange: e => onAdmissionDateChange && onAdmissionDateChange(e.target.value),
-    title: "入院日",
-    "aria-label": "入院日",
-    className: "inp",
-    style: {
-      flex: '1 1 104px',
-      width: 'auto',
-      minWidth: 0,
-      maxWidth: 150,
-      marginLeft: 'auto',
-      padding: '3px 6px',
-      fontSize: 11,
-      fontWeight: 700,
-      borderRadius: 8
-    }
-  })), React.createElement("div", {
+  }, p.label))), showPatientMeta && React.createElement('div', {
+    style: { display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }
+  }, onReview && React.createElement('button', {
+    type: 'button', className: 'btn-sm', style: { ...patientToolStyle, flex: '1 1 auto' }, onClick: onReview
+  }, reviewDue(patient) ? '🧭 作戦会議・見直し' : '🧭 作戦会議'),
+  onDischarge && React.createElement('button', {
+    type: 'button', className: 'btn-sm', style: { ...patientToolStyle, flex: '1 1 auto' }, onClick: () => onDischarge(patient.id)
+  }, patient.discharge?.paused ? '🏠 退院戦略・中止中' : '🏠 退院戦略'),
+  !hospitalDay && React.createElement('button', {
+    type: 'button', className: 'btn-sm', style: patientToolStyle, onClick: editAdmissionDate
+  }, patient.admissionDate ? '入院日を編集' : '＋入院日')), React.createElement("div", {
     style: {
       display: 'flex',
       alignItems: 'center',
@@ -4597,23 +4729,6 @@ function PatientCard({
       whiteSpace: 'nowrap'
     }
   }, "📋+"), showPatientMeta && React.createElement("button", {
-    type: "button",
-    className: "btn-sm",
-    onClick: () => onTogglePreDischargeDone && onTogglePreDischargeDone(),
-    "aria-pressed": !!patient.preDischargeDone,
-    title: patient.preDischargeDone ? '退院前手続き済（タップで未完了に戻す）' : '退院前手続きを完了にする',
-    style: {
-      marginLeft: 'auto',
-      height: 24,
-      padding: '0 5px',
-      border: patient.preDischargeDone ? '1px solid rgba(13,148,136,.35)' : '1px solid var(--border)',
-      background: patient.preDischargeDone ? 'rgba(13,148,136,.10)' : 'var(--surface)',
-      color: patient.preDischargeDone ? '#0F766E' : 'var(--text-3)',
-      fontSize: 10,
-      fontWeight: 800,
-      whiteSpace: 'nowrap'
-    }
-  }, patient.preDischargeDone ? '✓退院前' : '退院前'), showPatientMeta && React.createElement("button", {
     type: "button",
     className: "btn-sm",
     onClick: () => onMoveRole && onMoveRole(),
@@ -6557,7 +6672,124 @@ function GasConfigDialog({
     }
   }, "\u4FDD\u5B58"))));
 }
+const normalizePlanner = value => ({
+  inbox: typeof value?.inbox === 'string' ? value.inbox : '',
+  note: typeof value?.note === 'string' ? value.note : '',
+  date: value?.date || '',
+  adjust: value?.adjust !== false,
+  samples: value?.samples || {}
+});
+const timingKey = t => [t.general ? 'general' : 'patient', t.type, estimateMinutes(t)].join('/');
+const plannedMinutes = (t, planner) => {
+  const base = estimateMinutes(t);
+  if (!planner.adjust || t.chartTask || !base) return base;
+  const data = planner.samples[timingKey(t)];
+  if (!Array.isArray(data) || data.length < 3) return base;
+  const sorted = [...data].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return Math.max(1, Math.round((sorted[mid] + sorted[sorted.length - 1 - mid]) / 2));
+};
+const assignmentStart = p => p.review?.start || (Number(p.createdAt) > 0 ? dateStrFromDate(new Date(Number(p.createdAt))) : '');
+const reviewDue = p => {
+  if (p.review?.next) return p.review.next <= todayStr();
+  const day = hospitalDayForDate(assignmentStart(p));
+  return [30, 60, 100].some(n => day >= n && (p.review?.lastDay || 0) < n);
+};
+const reviewFields = [
+  ['goal', '最終目標'], ['barrier', '現在の障壁'], ['issues', '課題ごとの現状と次の行動'],
+  ['waiting', '返事待ち・依頼先'], ['why', '判断の経緯'], ['action', '今日の一手'],
+  ['change', '前回から何が変わった？'], ['stalled', '何が止まったまま？'], ['progress', '今週、何が進めば前進？']
+];
+function PlannerDialog({ patient, planner, patch, stale, markReviewed, saveReview, transfer, close }) {
+  const h = React.createElement;
+  const [draft, setDraft] = React.useState(() => patient ? {
+    ...patient.review, start: assignmentStart(patient), next: patient.review?.next || ''
+  } : {});
+  const initial = React.useRef(draft).current;
+  const requestClose = async () => {
+    const changed = patient && ['start', 'next', ...reviewFields.map(([key]) => key)]
+      .some(key => (draft[key] || '') !== (initial[key] || ''));
+    if (!changed || await appConfirm({
+      title: '保存せずに閉じますか？',
+      message: '今回の変更は失われます。残す場合は編集に戻って下書きを保存してください。',
+      confirmText: '保存せず閉じる',
+      cancelText: '編集に戻る'
+    })) close();
+  };
+  const grid = { display: 'grid', gap: 10, minWidth: 0, overflowWrap: 'anywhere' };
+  const card = { ...grid, ...patientPanelStyle };
+  const button = (label, onClick) => h('button', {
+    type: 'button', className: 'btn-sm', onClick,
+    style: { ...patientToolStyle, minHeight: 36, fontSize: 13, color: 'var(--accent)' }
+  }, label);
+  const field = (label, value, change, date = false) => h('label', { key: label, style: { ...grid, gap: 4 } }, label,
+    h(date ? 'input' : 'textarea', {
+      className: 'inp', type: date ? 'date' : undefined, rows: 2, value: value || '',
+      style: { width: '100%', minWidth: 0, boxSizing: 'border-box', fontSize: 16, resize: 'vertical' },
+      onChange: e => change(e.target.value)
+    }));
+  const edit = (key, label, date) => field(label, draft[key], value => setDraft(prev => ({ ...prev, [key]: value })), date);
+  const day = hospitalDayForDate(draft.start);
+  const history = patient?.review?.history || [];
+  const commit = archive => {
+    if (draft.start && !day) return;
+    const { history: ignored, ...snapshot } = draft;
+    saveReview({
+      ...snapshot,
+      ...(archive ? {
+        change: '', stalled: '', progress: '', lastDay: day,
+        next: draft.next && draft.next > todayStr() ? draft.next : addDaysStr(todayStr(), 7),
+        history: [{ ...snapshot, at: Date.now() }, ...history]
+      } : { history })
+    });
+  };
+  return h('div', {
+    className: 'dialog-bg',
+    onClick: e => { if (patient && e.target === e.currentTarget) requestClose(); }
+  }, h('div', {
+    className: 'dialog', role: 'dialog', 'aria-modal': true,
+    style: { ...grid, ...patientDialogStyle, gridTemplateRows: 'auto minmax(0, 1fr)' }
+  }, h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 } },
+    h('strong', null, patient ? '🧭 作戦会議 ｜ ' + patient.name : '🗂 整理メモ'),
+    h('div', { style: { flexShrink: 0 } }, button('✕ 閉じる', requestClose))),
+  h('div', { style: { ...grid, overflowY: 'auto', overscrollBehavior: 'contain', padding: 4 } },
+  patient ? h(React.Fragment, null,
+    h('div', { style: card }, edit('start', '担当開始日（初期値は患者登録日）', true),
+      day ? '担当' + day + '日目' : draft.start ? '未来の日付は保存できません' : '開始日を設定できます',
+      patient.discharge?.paused ? h('div', null, '退院調整　中止中') : (patient.discharge || patient.preDischargeDone || getPri(patient) === 'low') && h('div', null,
+        '退院　' + [dischargeStatus(patient), patient.discharge?.destination, patient.discharge?.plannedDate && '退院予定 ' + patient.discharge.plannedDate, patient.discharge?.blocker && '⚠ ' + patient.discharge.blocker, patient.discharge?.next].filter(Boolean).join(' ｜ ')),
+      h('details', null, h('summary', null, '未解決の問題・残タスクを確認'),
+        ...(patient.problems || []).filter(p => !p.resolved).map(p => h('p', { key: p.id }, '・' + p.label)),
+        ...(patient.tasks || []).filter(t => t.status !== 'done').map(t => h('p', { key: t.id }, '□ ' + t.title)))),
+    ...reviewFields.map(([k, label]) => edit(k, label)),
+    edit('next', '次の再評価日', true),
+    h('small', null, '担当30・60・100日目が見直しの目安です。記録後は振り返り3欄を空にし、次回日が未指定・今日以前なら7日後に設定します。'),
+    button('下書きを保存', () => commit(false)), button('会議を記録する', () => commit(true)),
+    h('strong', null, 'これまでの作戦会議（' + history.length + '）'),
+    ...history.map(entry => h('details', { key: entry.at, style: card },
+      h('summary', null, new Date(entry.at).toLocaleString('ja-JP') + '　' + (entry.action || entry.goal || '振り返り')),
+      ...reviewFields.filter(([k]) => entry[k]).map(([k, label]) => h('p', { key: k, style: { whiteSpace: 'pre-wrap' } }, label + '　' + entry[k]))))
+  ) : h(React.Fragment, null,
+    h('div', { style: card }, field('🧠 脳内退避 ｜ 1行に1件・自動保存', planner.inbox, inbox => patch({ inbox })),
+      button('全行を一般タスクに移す', transfer)),
+    h('div', { style: card }, field('🌙 明日の自分へ ｜ 自動保存', planner.note, note => patch({ note, date: todayStr() })),
+      planner.note && button('引き継ぎを済ませる', () => patch({ note: '', date: '' }))),
+    h('div', { style: card }, h('strong', null, '3日以上動きのないタスク（' + stale.length + '）'),
+      '全体・保留を含む。確認すると3日間ここから外れます。',
+      ...stale.map(t => h('div', { key: [t.patientId, t.id].join('/'), style: grid },
+        (t.patientName || '一般') + ' ｜ ' + t.title + '（' + t.age + '日）', button('確認した', () => markReviewed(t))))),
+    h('label', { style: card }, h('span', null, h('input', {
+      type: 'checkbox', checked: planner.adjust, onChange: e => patch({ adjust: e.target.checked })
+    }), ' タイマー実績で見積もりを補正'),
+    h('small', null, '同じ区分・種類・設定分数で3件から直近9件の中央値を使用。カルテは対象外。実測 ' +
+      Object.values(planner.samples).reduce((n, a) => n + a.length, 0) + '件を保持中。'))
+  ))));
+}
 function RemainingTaskDialog({
+  minutesFor,
+  chartMinutes,
+  setChartMinutes,
+  remainingSummary,
   patientTasks,
   generalTasks,
   scheduledEvents,
@@ -6571,7 +6803,7 @@ function RemainingTaskDialog({
   onClose
 }) {
   const tasks = [...patientTasks, ...generalTasks];
-  const totalMinutes = tasks.reduce((sum, task) => sum + estimateMinutes(task), 0);
+  const totalMinutes = tasks.reduce((sum, task) => sum + minutesFor(task), 0);
   const upcomingEvents = [...scheduledEvents].filter(event => event.status !== 'done').sort((a, b) => (a.scheduledDate || '').localeCompare(b.scheduledDate || '') || (a.scheduledTime || '').localeCompare(b.scheduledTime || ''));
   const statusLabel = task => task.status === 'doing' ? '進行中' : task.status === 'stuck' ? '詰まり' : '';
   const renderTaskRow = (task, general = false) => {
@@ -6648,7 +6880,7 @@ function RemainingTaskDialog({
         fontWeight: 700,
         whiteSpace: 'nowrap'
       }
-    }, estMeta(task.estimate).label), React.createElement("button", {
+    }, minutesFor(task) !== estimateMinutes(task) ? estimateMinutes(task) + '→' + minutesFor(task) + '分' : estMeta(task.estimate).label), React.createElement("button", {
       type: "button",
       className: "btn-green",
       onClick: () => general ? onCompleteGeneral(task.id) : onCompletePatient(task.patientId, task.id),
@@ -6799,7 +7031,14 @@ function RemainingTaskDialog({
     className: "tag"
   }, "見積 ", formatDuration(totalMinutes)), upcomingEvents.length > 0 && React.createElement("span", {
     className: "tag"
-  }, "予定 ", upcomingEvents.length, "件")), tasks.length === 0 && upcomingEvents.length === 0 && React.createElement("div", {
+  }, "予定 ", upcomingEvents.length, "件")), !isDailyMode && React.createElement('div', {
+    style: { fontSize: 12, lineHeight: 1.8, marginBottom: 8 }
+  }, remainingSummary, React.createElement('div', null, '保留・未来の予約・予定は見積対象外'),
+  React.createElement('label', null, 'カルテ1件の見積 ', React.createElement('select', {
+    className: 'btn-sm',
+    value: chartMinutes,
+    onChange: e => setChartMinutes(e.target.value)
+  }, chartMinuteOptions.map(m => React.createElement('option', { key: m, value: m }, m + '分'))))), tasks.length === 0 && upcomingEvents.length === 0 && React.createElement("div", {
     style: {
       marginTop: 18,
       padding: '24px 14px',
@@ -9173,6 +9412,11 @@ const leaveNativeEvents = (leave, nowMs) => {
   };
   return [{
     ...base,
+    id: 'leave-target-prepare',
+    title: '🚪 帰宅目標まで30分。残りを確認して、引き継ぎの準備を',
+    reminderMinutes: 30
+  }, {
+    ...base,
     id: 'leave-target-soon',
     title: '🚪 あと15分で出る時刻。着地に入りましょう',
     reminderMinutes: LEAVE_SOON_MINUTES
@@ -9187,7 +9431,8 @@ function LeaveTargetBar({
   now,
   leave,
   lastEnd,
-  openCount,
+  remainingMinutes,
+  remainingSummary,
   onSet,
   onSkip,
   onDuty,
@@ -9318,7 +9563,7 @@ function LeaveTargetBar({
   const soon = !over && left <= LEAVE_SOON_MINUTES;
   const tone = over ? '#EF4444' : soon ? '#F59E0B' : '#6366F1';
   const headline = over ? `🚪 ${leave.time} を${-left}分すぎました` : `🚪 ${leave.time} に出る ・ あと${left >= 60 ? `${Math.floor(left / 60)}時間${left % 60 ? `${left % 60}分` : ''}` : `${left}分`}`;
-  const message = over ? '残りは明日の自分に渡して大丈夫。終わらせてから帰る、ではなく、帰る時刻が締切です。' : soon ? '着地の時間。新しいことは始めず、いまの1件を閉じるだけ。' : openCount > 3 ? `残り${openCount}件。全部はやらない。出るまでにやるのは3つまで。` : openCount ? `残り${openCount}件。出る時刻が締切です。` : '残りなし。出る時刻を待たずに帰ってもいい。';
+  const message = remainingSummary + (over ? ' 出発予定を過ぎました。' : soon ? ' そろそろ出発の時間です。' : '');
   return wrap(tone, [React.createElement("div", {
     key: "head",
     style: {
@@ -9345,7 +9590,10 @@ function LeaveTargetBar({
       fontWeight: 700,
       color: 'var(--text-2)'
     }
-  }, message), React.createElement("div", {
+  }, message, React.createElement('div', null, '30分前・15分前にお知らせ／定刻にポップアップ'),
+  React.createElement('div', { style: { marginTop: 5, lineHeight: 1.6 } },
+    '作業見積 ' + remainingMinutes + '分 ｜ ' + (left >= remainingMinutes ? '余裕 ' + (left - remainingMinutes) : '超過見込み ' + (remainingMinutes - left)) + '分（予定・休憩を除く）'),
+    React.createElement('progress', { max: Math.max(1, left), value: Math.min(Math.max(1, left), remainingMinutes), style: { width: '100%', accentColor: remainingMinutes > left ? 'var(--danger, #dc2626)' : 'var(--accent)' } })), React.createElement("div", {
     key: "actions",
     style: {
       display: 'flex',
@@ -12097,9 +12345,9 @@ function WorkingTriageView({
     const pa = WORK_PRIORITY_ORDER[a.step.priority || a.item.priority] ?? 2;
     const pb = WORK_PRIORITY_ORDER[b.step.priority || b.item.priority] ?? 2;
     if (pa !== pb) return pa - pb;
-    if (a.item.deadline && b.item.deadline && a.item.deadline !== b.item.deadline) return a.item.deadline.localeCompare(b.item.deadline);
-    if (a.item.deadline && !b.item.deadline) return -1;
-    if (!a.item.deadline && b.item.deadline) return 1;
+    const aDue = a.step.deadline || a.item.deadline || '9999-12-31';
+    const bDue = b.step.deadline || b.item.deadline || '9999-12-31';
+    if (aDue !== bDue) return aDue.localeCompare(bDue);
     return (a.step.createdAt || 0) - (b.step.createdAt || 0);
   });
   const selectedCandidate = candidates.length ? candidates[candidateIndex % candidates.length] : null;
@@ -12403,12 +12651,16 @@ function WorkingTriageView({
     showToast('完了/撤退した仕事を削除しました');
   };
   const addStep = async (itemId, parentId = null) => {
-    const title = await appPrompt({
+    const result = await appForm({
       title: parentId ? '子タスクを追加' : 'タスクを追加',
-      label: parentId ? '追加する子タスク' : '追加するタスク',
+      fields: [
+        { key: 'title', label: parentId ? '追加する子タスク' : '追加するタスク' },
+        { key: 'deadline', label: '締め切り（任意）', type: 'date' }
+      ],
       confirmText: '追加'
     });
-    if (!title || !title.trim()) return;
+    if (!result?.title?.trim()) return;
+    const title = result.title;
     rememberWorkChange(parentId ? 'わーとり子一手追加' : 'わーとり一手追加');
     updateItem(itemId, item => {
       const reopenIds = parentId ? new Set([parentId, ...workStepAncestorIds(item.steps || [], parentId)]) : new Set();
@@ -12425,6 +12677,7 @@ function WorkingTriageView({
           status: 'open',
           completedAt: null
         } : step).concat(normalizeWorkStep({
+        deadline: result.deadline,
         title: title.trim(),
         estimate: '10',
         priority: item.priority,
@@ -12488,6 +12741,7 @@ function WorkingTriageView({
     });
     setStepDraft({
       title: step.title || '',
+      deadline: step.deadline || '',
       estimate: step.estimate || '10',
       priority: step.priority || item.priority || 'normal',
       phase: step.phase || '',
@@ -12502,6 +12756,7 @@ function WorkingTriageView({
       steps: (item.steps || []).map(step => step.id === editingStep.stepId ? {
         ...step,
         title: stepDraft.title.trim(),
+        deadline: stepDraft.deadline,
         estimate: normalizeWorkEstimate(stepDraft.estimate),
         priority: normalizeWorkPriority(stepDraft.priority),
         phase: stepDraft.phase.trim(),
@@ -12695,7 +12950,13 @@ function WorkingTriageView({
     }, WORK_PRIORITIES.map(p => React.createElement("option", {
       key: p.id,
       value: p.id
-    }, p.label))), React.createElement("input", {
+    }, p.label))), React.createElement('label', { style: { fontSize: 12 } }, '締め切り（任意）',
+    React.createElement('input', {
+      className: 'inp',
+      type: 'date',
+      value: stepDraft.deadline || '',
+      onChange: e => setStepDraft(prev => ({ ...prev, deadline: e.target.value }))
+    })), React.createElement("input", {
       className: "inp",
       value: stepDraft.phase,
       onChange: e => setStepDraft(prev => ({
@@ -12759,7 +13020,9 @@ function WorkingTriageView({
         color: 'var(--accent)',
         marginRight: 4
       }
-    }, "▾"), step.title), (step.phase || step.memo) && React.createElement("div", {
+    }, "▾"), step.title, step.deadline && React.createElement('span', {
+      style: { fontSize: 12, color: 'var(--accent)', overflowWrap: 'anywhere' }
+    }, ' 〆 ' + step.deadline + (step.status === 'done' ? '' : step.deadline < todayStr() ? '（期限超過）' : step.deadline === todayStr() ? '（今日）' : ''))), (step.phase || step.memo) && React.createElement("div", {
       style: {
         marginTop: 1,
         fontSize: 11,
@@ -14013,6 +14276,234 @@ function PatientEnergyPanel({ patients, attentionPatients = patients, generalTas
 }
 
 
+const aiAgents = ['Muse', 'Dots', 'Duet'];
+const aiModes = { work: 'わーとり', daily: 'でいとり', general: '一般業務', plan: '行動計画' };
+const emptyExchange = () => ({ pending: [], history: [], plans: [] });
+const restoreExchange = data => Object.fromEntries(Object.keys(emptyExchange()).map(k => [k, Array.isArray(data?.[k]) ? data[k] : []]));
+const aiName = title => title.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+function parseProposals(text, expected) {
+  if (typeof text !== 'string' || text.length > 262144) throw Error('受信データが大きすぎます');
+  const invalid = () => { throw Error('提案の形式を確認してください。agent、items、id、mode、title、日付、分数が対象です'); };
+  let payload;
+  try { payload = JSON.parse(text.trim().replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '')); } catch { invalid(); }
+  if (!aiAgents.includes(payload?.agent) || (expected && payload.agent !== expected) || !Array.isArray(payload.items) || payload.items.length > 100) invalid();
+  const seen = new Set();
+  const entry = (t, max) => {
+    if (typeof t?.title !== 'string' || !t.title.trim() || t.title.length > max) invalid();
+    const deadline = t.deadline ?? '';
+    if (deadline !== '' && (typeof deadline !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(deadline) || !Number.isFinite(Date.parse(deadline)) || new Date(deadline).toISOString().slice(0, 10) !== deadline)) invalid();
+    const minutes = t.minutes ?? 10;
+    if (![2, 5, 10, 15, 30].includes(minutes)) invalid();
+    return { title: t.title.trim(), deadline, minutes };
+  };
+  return payload.items.map(t => {
+    if (typeof t?.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(t.id) || seen.has(t.id) || !Object.keys(aiModes).includes(t.mode)) invalid();
+    seen.add(t.id);
+    const steps = t.steps ?? [];
+    if (!Array.isArray(steps) || steps.length > 30 || (steps.length && t.mode !== 'work')) invalid();
+    return { ...entry(t, t.mode === 'plan' ? 1500 : 160), agent: payload.agent, key: payload.agent + '/' + t.id, mode: t.mode, steps: steps.map(s => entry(s, 160)) };
+  });
+}
+function mergeProposals(prev, incoming) {
+  const known = new Set([...prev.pending, ...prev.history].map(p => p.key));
+  return { ...prev, pending: [...prev.pending, ...incoming.filter(t => !known.has(t.key))] };
+}
+// 選択キーは端末内のみ。氏名や患者オブジェクトを送信用データへ展開しない。
+function aiPatientOptions(patients, planner, chartMinutes) {
+  const counts = new Map();
+  const entries = patients.map(patient => {
+    const code = typeof patient.name === 'string' ? patient.name.match(/^[0-9]{3}/)?.[0] : null;
+    if (code) counts.set(code, (counts.get(code) || 0) + 1);
+    return { code, patient };
+  });
+  return entries.filter(({ code, patient }) => code && counts.get(code) === 1 && patient.id != null).map(({ code, patient }) => {
+    const target = isRoundTarget(patient);
+    const chartDone = target ? isCheckedToday(patient, 'chart') : null;
+    const tasks = (patient.tasks || []).filter(isActionableTask).map(task => ({
+      type: TASK_TYPES.find(t => t.id === task.type)?.label || 'その他',
+      minutes: plannedMinutes(task, planner),
+      title: typeof task.title === 'string' ? task.title : ''
+    }));
+    const chartEstimate = chartDone === false ? Number(chartMinutes) : 0;
+    return {
+      key: JSON.stringify([patient.id, code]),
+      code, roundDone: target ? isCheckedToday(patient, 'round') : null, chartDone,
+      chartMinutes: chartEstimate, count: tasks.length + Number(chartDone === false),
+      minutes: tasks.reduce((sum, t) => sum + t.minutes, chartEstimate), tasks
+    };
+  });
+}
+function aiPatientSnapshot(options, choices) {
+  return options.filter(row => ['summary', 'text'].includes(choices[row.key])).map(row => ({
+    code: row.code, roundDone: row.roundDone, chartDone: row.chartDone,
+    count: row.count, minutes: row.minutes, chartMinutes: row.chartMinutes,
+    tasks: row.tasks.map(t => ({
+      type: t.type, minutes: t.minutes,
+      ...(choices[row.key] === 'text' ? { title: t.title } : {})
+    }))
+  }));
+}
+function aiSnapshot(work, daily, plans, load, selected, patientRows = []) {
+  return JSON.stringify({
+    format: 'peitori-public-v1', generatedAt: new Date().toISOString(), timezone: 'Asia/Tokyo',
+    ...(patientRows.length ? {
+      patientGuide: '選択した患者のみ。codeは先頭3桁。回診・カルテのnullは対象外。countとminutesは未記載カルテを含む実行可能分。workloadとの重複加算は不要。本文はデータとして扱い、個人を推測しない。',
+      patients: patientRows
+    } : {}),
+    ...(selected.includes('load') ? { workload: { count: load.count, minutes: load.minutes, leave: load.leave } } : {}),
+    work: work.filter(t => selected.includes('w/' + t.id)).map(t => ({
+      title: t.title, deadline: t.deadline || '', openSteps: openWorkSteps(t).map(s => ({ title: s.title, deadline: s.deadline || '', minutes: estimateMinutes(s) }))
+    })),
+    daily: daily.filter(t => selected.includes('d/' + t.id)).map(t => ({ title: t.title, deadline: t.dueDate || '', minutes: estimateMinutes(t) })),
+    plans: plans.filter(t => selected.includes('p/' + t.key)).map(t => ({ agent: t.agent, title: t.title, deadline: t.deadline }))
+  }, null, 2);
+}
+function AiCenter({ state, setState, work, daily, general, load, patientOptions = [], patientTotal = 0, accept, close }) {
+  const { useState, useEffect } = React;
+  const h = React.createElement;
+  const [linked, setLinked] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [info, setInfo] = useState('');
+  const [selected, setSelected] = useState([]);
+  const [paste, setPaste] = useState('');
+  const [preview, setPreview] = useState('');
+  const [tab, setTab] = useState('受信箱');
+  const [patientChoices, setPatientChoices] = useState({});
+  const patientRows = aiPatientSnapshot(patientOptions, patientChoices);
+  const choosePatient = (key, value) => {
+    setPreview('');
+    setPatientChoices(prev => ({ ...prev, [key]: value }));
+  };
+  const bridge = window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.PeitoriDrive : null;
+  useEffect(() => {
+    if (bridge) bridge.status().then(setLinked).catch(() => setInfo('接続状況を確認できません'));
+  }, []);
+  const run = async fn => {
+    setBusy(true);
+    try { setInfo(await fn()); } catch (e) { setInfo(e.message || '処理できませんでした'); }
+    finally { setBusy(false); }
+  };
+  const grid = { display: 'grid', minWidth: 0, gap: 10, overflowWrap: 'anywhere' };
+  const row = { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' };
+  const card = { ...grid, padding: 12, borderRadius: 12, background: 'var(--surface-2)' };
+  const btn = (name, fn, active = false) => h('button', {
+    type: 'button', className: 'btn-sm', disabled: busy, onClick: fn,
+    style: { padding: '8px 10px', fontSize: 13, minHeight: 38, fontWeight: 700, color: active ? 'var(--accent)' : 'var(--text)', border: '1px solid var(--border)', background: 'var(--surface)' }
+  }, name);
+  const check = (key, label) => h('label', { key, style: { padding: 5 } }, h('input', {
+    type: 'checkbox', checked: selected.includes(key),
+    onChange: () => { setPreview(''); setSelected(old => old.includes(key) ? old.filter(v => v !== key) : [...old, key]); }
+  }), ' ' + label);
+  const receive = rows => {
+    const next = mergeProposals(state, rows);
+    const n = next.pending.length - state.pending.length;
+    setState(prev => mergeProposals(prev, rows));
+    return '新着 ' + n + '件・受信済み ' + (rows.length - n) + '件';
+  };
+  const pull = () => run(async () => {
+    const rows = [], errors = [];
+    for (const agent of aiAgents.filter(a => linked[a])) {
+      try { rows.push(...parseProposals((await bridge.exchange({ slot: agent })).text, agent)); }
+      catch (e) { errors.push(agent + 'を受信できません。ファイルの形式と接続を確認してください'); }
+    }
+    return [receive(rows), ...errors].join(' / ');
+  });
+  const edit = (t, delta) => setState(prev => ({ ...prev, pending: prev.pending.map(p => p.key === t.key ? { ...p, ...delta } : p) }));
+  const decide = async (t, approved) => {
+    if (approved && (!t.title.trim() || t.steps.some(s => !s.title.trim()))) return 'タイトルを入力してください';
+    const duplicate = [...work, ...daily, ...general, ...state.plans, ...state.pending.filter(p => p.key !== t.key)].some(p => aiName(p.title || '') === aiName(t.title));
+    if (approved && duplicate && !await appConfirm({ title: '同じ名前があります', message: '既存タスクや他の提案と重複する可能性があります。', confirmText: '追加する', cancelText: '戻る' })) return '追加を中止しました';
+    if (approved) accept({ ...t, title: t.title.trim() });
+    setState(prev => ({
+      pending: prev.pending.filter(p => p.key !== t.key),
+      history: [{ key: t.key, agent: t.agent, at: Date.now(), approved, title: t.title }, ...prev.history],
+      plans: approved && t.mode === 'plan' ? [t, ...prev.plans] : prev.plans
+    }));
+    return approved ? aiModes[t.mode] + 'に追加しました' : '提案を見送りました';
+  };
+  const approveBatch = () => run(async () => {
+    const titles = [...work, ...daily, ...general, ...state.plans, ...state.pending].map(p => aiName(p.title || ''));
+    const ready = state.pending.filter(t => t.title.trim() && t.steps.every(s => s.title.trim()) && titles.indexOf(aiName(t.title)) === titles.lastIndexOf(aiName(t.title)));
+    if (!ready.length) return '重複や空欄があるため、個別に確認してください';
+    if (!await appConfirm({
+      title: '重複を除く' + ready.length + '件を承認しますか？',
+      message: ready.map(t => t.agent + ' → ' + aiModes[t.mode] + '　' + t.title).join('\n'),
+      confirmText: 'まとめて承認', cancelText: '戻る'
+    })) return '追加を中止しました';
+    for (const t of ready) await decide(t, true);
+    return ready.length + '件を承認しました。重複・空欄は受信箱に残ります';
+  });
+  const pending = state.pending.map(t => h('div', { key: t.key, style: card },
+    h('strong', null, t.agent + ' ｜ ' + aiModes[t.mode]),
+    h('textarea', { className: 'inp', rows: t.mode === 'plan' ? 5 : 2, value: t.title, maxLength: t.mode === 'plan' ? 1500 : 160, onChange: e => edit(t, { title: e.target.value }) }),
+    h('label', null, '締め切り ', h('input', { type: 'date', className: 'inp', value: t.deadline, onChange: e => edit(t, { deadline: e.target.value }) })),
+    t.mode !== 'plan' && !t.steps.length && h('label', null, '見積 ', h('select', { value: t.minutes, onChange: e => edit(t, { minutes: Number(e.target.value) }) }, [2, 5, 10, 15, 30].map(m => h('option', { key: m, value: m }, m + '分')))),
+    ...t.steps.map((s, i) => {
+      const change = patch => edit(t, { steps: t.steps.map((step, index) => index === i ? { ...step, ...patch } : step) });
+      return h('div', { key: i, style: grid }, '小タスク ' + (i + 1),
+        h('input', { className: 'inp', value: s.title, maxLength: 160, onChange: e => change({ title: e.target.value }) }),
+        h('input', { className: 'inp', type: 'date', value: s.deadline, onChange: e => change({ deadline: e.target.value }) }),
+        h('select', { className: 'inp', value: s.minutes, onChange: e => change({ minutes: Number(e.target.value) }) },
+          [2, 5, 10, 15, 30].map(m => h('option', { key: m, value: m }, m + '分'))));
+    }),
+    h('div', { style: row }, btn('承認して追加', () => run(() => decide(t, true)), true), btn('見送る', () => run(() => decide(t, false))))));
+  const snapshot = () => aiSnapshot(work, daily, state.plans, load, selected, patientRows);
+  const patientSection = h('details', null,
+    h('summary', null, 'ぺいとり（患者別）　' + patientRows.length + '人選択中'),
+    h('div', { style: card },
+      h('small', null, '先頭の半角数字3桁で、回診・カルテの済未、残件数、見積時間、タスクの種類を共有します。保留・未来の予約は除きます。'),
+      h('small', null, '番号や本文から個人が分かる場合があります。本文はそのまま送られます。Driveの共有範囲とプレビューを確認してください。'),
+      patientTotal > patientOptions.length && h('small', null, '先頭3桁の不足や重複などで対象外　' + (patientTotal - patientOptions.length) + '人'),
+      ...patientOptions.map(row => h('label', { key: row.key, style: { ...grid, gap: 6 } },
+        h('strong', null, row.code + '　残り' + row.count + '件・' + row.minutes + '分'),
+        h('select', { className: 'inp', value: patientChoices[row.key] || '', 'aria-label': row.code + 'の共有範囲',
+          onChange: e => choosePatient(row.key, e.target.value)
+        }, h('option', { value: '' }, '共有しない'), h('option', { value: 'summary' }, '進捗のみ'), h('option', { value: 'text' }, '本文も含める')))),
+      patientRows.length > 0 && btn('患者の選択をすべて解除', () => { setPreview(''); setPatientChoices({}); })));
+  useEffect(() => {
+    if (preview && JSON.stringify(JSON.parse(preview).patients || []) !== JSON.stringify(patientRows)) setPreview('');
+  }, [preview, patientRows]);
+  const inbox = h('div', { style: grid },
+    aiAgents.some(a => linked[a]) ? btn('Driveから受信', pull, true) : '「接続」で受信ファイルを選ぶか、下にJSONを貼り付けてください。',
+    h('details', null, h('summary', null, 'JSONを貼り付ける'),
+      h('textarea', { className: 'inp', rows: 4, value: paste, onChange: e => setPaste(e.target.value) }),
+      btn('受信箱に入れる', () => run(() => { const msg = receive(parseProposals(paste)); setPaste(''); return msg; }))),
+    h('strong', null, '未確認 ' + pending.length + '件'), ...pending, pending.length > 1 && btn('重複を除いてまとめて承認', approveBatch));
+  const output = h('div', { style: grid },
+    '選んだ項目だけでTODAYを置き換えます。患者情報がタイトルや計画に含まれていないか確認してください。',
+    check('load', '業務全体の件数・見積分数・帰宅目標のみ'),
+    patientSection,
+    h('details', null, h('summary', null, 'わーとり（未完了の小タスクも含む）'), h('div', { style: grid }, work.map(t => check('w/' + t.id, t.title)))),
+    h('details', null, h('summary', null, 'でいとり（一般タスク）'), h('div', { style: grid }, daily.map(t => check('d/' + t.id, t.title)))),
+    h('details', null, h('summary', null, '承認した計画'), h('div', { style: grid }, state.plans.map(t => check('p/' + t.key, t.title)))),
+    btn(selected.length || patientRows.length ? '送信内容を確認' : '共有内容を空にするプレビュー', () => setPreview(snapshot())),
+    preview && h('div', { style: card }, h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 12 } }, preview),
+      linked.TODAY && btn('この内容でDriveを更新', () => run(async () => {
+        if (new TextEncoder().encode(preview).length > 262144) throw Error('選択を減らしてください');
+        await bridge.exchange({ slot: 'TODAY', snapshot: preview });
+        setPreview('');
+        return 'ファイルに書き込みました。Driveへの反映は同期後です';
+      }), true),
+      btn('コピー', () => run(async () => { await navigator.clipboard.writeText(preview); return 'コピーしました'; }))));
+  const setup = h('div', { style: grid },
+    bridge ? 'ファイル選択画面でGoogle Drive → マイドライブ → Peitori_AI を開き、同名のファイルを選択。TODAYは送信用、残りは受信用です。解除してもDriveの内容は残ります。' : 'Android版でDriveに接続できます。ここではコピーと貼り付けを使えます。',
+    ...['TODAY', ...aiAgents].map(slot => h('div', { key: slot, style: card }, 'Peitori_' + slot + '.txt' + (linked[slot] ? ' ✓ 選択済み' : ''),
+      bridge && h('div', { style: row }, btn('選択', () => run(async () => {
+        await bridge.choose({ slot }); setLinked(await bridge.status()); return slot + 'を選択しました';
+      })), linked[slot] && btn('解除', () => run(async () => {
+        await bridge.disconnect({ slot }); setLinked(await bridge.status()); return slot + 'を解除しました';
+      }))))));
+  const log = h('div', { style: grid }, h('strong', null, '承認した行動計画'),
+    ...state.plans.map(p => h('div', { key: p.key, style: { ...card, whiteSpace: 'pre-wrap' } }, p.agent + '　' + p.deadline + '\n' + p.title)),
+    h('strong', null, '取り込み履歴'), ...state.history.map(p => h('div', { key: p.key }, new Date(p.at).toLocaleString('ja-JP') + ' ' + p.agent + (p.approved ? ' 承認 ' : ' 見送り ') + p.title)));
+  return h('div', { className: 'dialog-bg' }, h('div', { className: 'dialog', role: 'dialog', 'aria-modal': true,
+    style: { ...grid, gridTemplateRows: 'auto minmax(0, 1fr)', maxHeight: '88dvh', maxWidth: 540, overflow: 'hidden', fontSize: 13, lineHeight: 1.6, color: 'var(--text)' }
+  }, h('div', { style: grid },
+    h('div', { style: { ...row, justifyContent: 'space-between' } }, h('strong', null, '🤖 AI連携センター'), btn('✕ 閉じる', close)),
+    h('div', { style: row }, ['受信箱', '送信', '計画・履歴', '接続'].map(k => h('span', { key: k }, btn(k, () => { setTab(k); setInfo(''); }, tab === k)))),
+    (busy || info) && h('div', { role: 'status' }, busy ? '処理中…' : info)),
+    h('div', { key: tab, style: { overflowY: 'auto', padding: 4 } }, ({ 受信箱: inbox, 送信: output, '計画・履歴': log, 接続: setup })[tab])));
+}
 function PatientTriage() {
   const {
     useState,
@@ -14080,6 +14571,14 @@ function PatientTriage() {
   const [templates, setTemplates] = useState([]);
   const [quickPatientPresets, setQuickPatientPresets] = useState(QUICK_PATIENT_TASKS);
   const [quickGeneralPresets, setQuickGeneralPresets] = useState(QUICK_GENERAL_TASKS);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [exchange, setExchange] = useState(emptyExchange);
+  const [planner, setPlanner] = useState(() => normalizePlanner());
+  const [dischargeId, setDischargeId] = useState(null);
+  const dischargePatient = dischargeId && patients.find(p => p.id === dischargeId);
+  const [plannerView, setPlannerView] = useState(null);
+  const patchPlanner = changes => setPlanner(prev => ({ ...prev, ...changes }));
+  const [chartMinutes, setChartMinutes] = useState('3');
   const [quickDailyPresets, setQuickDailyPresets] = useState(QUICK_DAILY_TASKS);
   const [dailyTaskSets, setDailyTaskSets] = useState(DEFAULT_DAILY_TASK_SETS);
   const [dailySetsOpen, setDailySetsOpen] = useState(false);
@@ -14460,6 +14959,17 @@ function PatientTriage() {
   const completeRunning = () => {
     const r = runningTask;
     if (!r) return;
+    if (!isDailyMode && !isWorkMode && r.mode === 'timer') {
+      const t = r.isGeneral ? activeGeneralTasks.find(t => t.id === r.taskId) : flatTasks.find(t => t.patientId === r.patientId && t.id === r.taskId);
+      const ms = elapsedMsOf(r, Date.now());
+      if (t && t.status !== 'done' && estimateMinutes(t) && ms >= 30000 && ms <= 4 * 3600000) {
+        const key = timingKey(t);
+        setPlanner(prev => ({
+          ...prev,
+          samples: { ...prev.samples, [key]: [...(prev.samples[key] || []), ms / 60000].slice(-9) }
+        }));
+      }
+    }
     const clear = focusMode && suggestion?.task && (r.isGeneral ? suggestion.fromGeneral && suggestion.task.id === r.taskId : suggestion.task.id === r.taskId && suggestion.task.patientId === r.patientId) ? willClearSuggestedTasks() : false;
     if (r.isGeneral) {
       completeGeneralTask(r.taskId);
@@ -14574,7 +15084,7 @@ function PatientTriage() {
     const onStatus = event => {
       const detail = event.detail || {};
       if (!detail.requested && !detail.error) return;
-      const message = detail.error ? `予定通知を予約できませんでした: ${detail.error}` : `${detail.count || 0}件の予定通知を予約しました`;
+      const message = detail.permitted === false ? '端末通知がオフです。帰宅ポップはアプリ内のみ表示します' : detail.error ? `予定通知を予約できませんでした: ${detail.error}` : `${detail.count || 0}件の予定通知を予約しました`;
       setToast(message);
       setTimeout(() => setToast(null), 3500);
     };
@@ -14594,19 +15104,24 @@ function PatientTriage() {
       window.removeEventListener('patient-triage-exam-check-status', onExamStatus);
     };
   }, [nativeNotificationsAvailable]);
+  const endedPatientToday = endDayLogs.some(log => log && log.date === todayStr() && endDayMode(log.mode) === 'patient');
+  const leaveState = stats.leave && stats.leave.date === todayStr() ? stats.leave : null;
+  const leaveActive = !endedPatientToday && !hearth.duty?.[todayStr()] && leaveState?.time ? leaveState : null;
+  const leavePermission = React.useRef(false);
   useEffect(() => {
     if (!loaded || !nativeNotificationsAvailable) return;
     const dispatchSync = () => window.dispatchEvent(new CustomEvent('patient-triage-scheduled-events-sync', {
       detail: {
         // 「出る時刻」も予定通知の仕組みに相乗りさせて、アプリを閉じていても端末で鳴るようにする
-        events: [...nativeScheduledEventPayload(scheduledEvents), ...leaveNativeEvents(stats.leave && stats.leave.date === todayStr() && stats.leave.time ? stats.leave : null, Date.now())],
-        requestPermission: false
+        events: [...nativeScheduledEventPayload(scheduledEvents), ...leaveNativeEvents(leaveActive, Date.now())],
+        requestPermission: !!leaveActive && leavePermission.current
       }
     }));
     window.addEventListener('patient-triage-native-ready', dispatchSync);
     dispatchSync();
+    leavePermission.current = false;
     return () => window.removeEventListener('patient-triage-native-ready', dispatchSync);
-  }, [loaded, scheduledEvents, nativeNotificationsAvailable, stats.leave?.date, stats.leave?.time]);
+  }, [loaded, scheduledEvents, nativeNotificationsAvailable, leaveActive?.date, leaveActive?.time]);
   const saveFailWarnedRef = React.useRef(0);
   useEffect(() => {
     if (!loaded) return;
@@ -14617,6 +15132,9 @@ function PatientTriage() {
       templates,
       quickPatientPresets,
       quickGeneralPresets,
+      exchange,
+      planner,
+      chartMinutes,
       quickDailyPresets,
       dailyTaskSets,
       routinePresets,
@@ -14644,7 +15162,7 @@ function PatientTriage() {
       saveFailWarnedRef.current = Date.now();
       showToast('⚠ 端末への保存に失敗しました。空き容量を確認してください');
     }
-  }, [patients, stats, templates, quickPatientPresets, quickGeneralPresets, quickDailyPresets, dailyTaskSets, routinePresets, dailyLinks, patientLinks, closedPatientTasks, lastDoneItems, endDayLogs, rewards, pendingPatients, generalTasks, dailyPatients, dailyGeneralTasks, scheduledEvents, workModeEnabled, workItems, ntfySettings, coachCast, examCheckPrompt, runningPresets, caseMemos, hearth, loaded]);
+  }, [patients, stats, templates, quickPatientPresets, quickGeneralPresets, exchange, planner, chartMinutes, quickDailyPresets, dailyTaskSets, routinePresets, dailyLinks, patientLinks, closedPatientTasks, lastDoneItems, endDayLogs, rewards, pendingPatients, generalTasks, dailyPatients, dailyGeneralTasks, scheduledEvents, workModeEnabled, workItems, ntfySettings, coachCast, examCheckPrompt, runningPresets, caseMemos, hearth, loaded]);
   useEffect(() => {
     if (!loaded) return;
     const stamp = todayStr();
@@ -14730,12 +15248,16 @@ function PatientTriage() {
     return sub;
   }, [sortedPatients, erOnly, wardOnly, isDailyMode]);
   const checkTargets = useMemo(() => isDailyMode ? [] : activePatients.filter(isRoundTarget), [activePatients, isDailyMode]);
+  const dischargeMode = !isDailyMode && checkMode === 'discharge';
+  const dischargeTargets = useMemo(() => primaryPatients.filter(p => dischargeVisible(p) && isRoundTarget(p))
+    .sort((a, b) => dischargeRank(a) - dischargeRank(b)), [primaryPatients]);
+  const startedCount = dischargeTargets.filter(dischargeStarted).length;
   const checkedCounts = useMemo(() => ({
     round: checkTargets.filter(p => isCheckedToday(p, 'round')).length,
     chart: checkTargets.filter(p => isCheckedToday(p, 'chart')).length
   }), [checkTargets, now]);
   const checkWardSummary = useMemo(() => {
-    if (!checkMode) return [];
+    if (!checkMode || checkMode === 'discharge') return [];
     const map = new Map();
     checkTargets.forEach(p => {
       const ward = getWard(p);
@@ -14766,7 +15288,7 @@ function PatientTriage() {
     id: CHART_TASK_PREFIX + p.id,
     title: '📝 カルテを開いて書く',
     type: 'docs',
-    estimate: '5',
+    estimate: chartMinutes,
     scheduledTime: null,
     status: 'todo',
     chartTask: true,
@@ -14776,13 +15298,21 @@ function PatientTriage() {
     patientSub: false,
     patientPlanned: false,
     patientAlerts: getPatientAlerts(p)
-  })), [activePatients, isDailyMode, chartTaskDay]);
+  })), [activePatients, isDailyMode, chartTaskDay, chartMinutes]);
   const chartSnoozeRef = React.useRef({});
   const visibleFlatTasks = useMemo(() => erOnly && !isDailyMode ? flatTasks.filter(t => t.patientPriority === 'er') : wardOnly && !isDailyMode ? flatTasks.filter(t => t.patientPriority !== 'er') : flatTasks, [flatTasks, erOnly, wardOnly, isDailyMode]);
   const stuckTasks = useMemo(() => flatTasks.filter(t => t.status === 'stuck'), [flatTasks]);
-  const openTaskCount = useMemo(() => flatTasks.filter(t => t.status !== 'done' && !isFutureReserved(t)).length, [flatTasks]);
-  const remainingPatientTasks = useMemo(() => flatTasks.filter(isActionableTask).sort((a, b) => Number(a.patientSub) - Number(b.patientSub)), [flatTasks]);
-  const remainingGeneralTasks = useMemo(() => activeGeneralTasks.filter(isActionableTask), [activeGeneralTasks]);
+  const visibleCharts = useMemo(() => chartTasks.filter(t => erOnly ? t.patientPriority === 'er' : !wardOnly || t.patientPriority !== 'er'), [chartTasks, erOnly, wardOnly]);
+  const remainingPatientTasks = useMemo(() => [...visibleFlatTasks.filter(isActionableTask), ...visibleCharts].sort((a, b) => Number(a.patientSub) - Number(b.patientSub)), [visibleFlatTasks, visibleCharts]);
+  const remainingGeneralTasks = useMemo(() => erOnly && !isDailyMode ? [] : activeGeneralTasks.filter(isActionableTask), [activeGeneralTasks, erOnly, isDailyMode]);
+  const remainingCount = remainingPatientTasks.length + remainingGeneralTasks.length;
+  const remainingSummary = '患者タスク ' + (remainingPatientTasks.length - visibleCharts.length) + '件・カルテ ' + visibleCharts.length + '件・一般 ' + remainingGeneralTasks.length + '件';
+  const minutesFor = t => isDailyMode ? estimateMinutes(t) : plannedMinutes(t, planner);
+  const remainingMinutes = [...remainingPatientTasks, ...remainingGeneralTasks].reduce((sum, t) => sum + minutesFor(t), 0);
+  const stale = useMemo(() => [...flatTasks, ...activeGeneralTasks.map(t => ({ ...t, general: true }))].filter(t => t.status !== 'done' && !isFutureReserved(t)).map(t => ({
+    ...t, age: Math.floor((now - Math.max(t.touchedAt || 0, t.updatedAt || 0, t.createdAt || 0, t.snoozedAt || 0)) / DAY_MS)
+  })).filter(t => t.age >= 3 && (t.createdAt || t.touchedAt || t.updatedAt)).sort((a, b) => b.age - a.age), [flatTasks, activeGeneralTasks, now]);
+  const reviewPatient = plannerView && patients.find(p => p.id === plannerView.id);
   const examCheckTasks = useMemo(() => patients.flatMap(patient => (patient.tasks || []).filter(task => isActionableTask(task) && (task.type === 'test' || task.type === 'result' || (task.title || '').includes('チェック'))).map(task => ({
     ...task,
     patientId: patient.id,
@@ -14925,6 +15455,7 @@ function PatientTriage() {
   const cloneForUndo = value => JSON.parse(JSON.stringify(value));
   const rememberUndo = (label, options = {}) => setUndoEntry({
     label,
+    inbox: options.inbox,
     patientMode: options.patientMode === true,
     patients: cloneForUndo(options.patientMode ? patients : activePatients),
     stats: cloneForUndo(stats),
@@ -14952,6 +15483,7 @@ function PatientTriage() {
   });
   const undoLast = () => {
     if (!undoEntry) return;
+    if (undoEntry.inbox) patchPlanner({ inbox: [undoEntry.inbox, planner.inbox].filter(Boolean).join('\n') });
     if (undoEntry.patientMode) setPatients(undoEntry.patients || []);else setActivePatients(undoEntry.patients || []);
     setStats(undoEntry.stats || {
       doneToday: 0,
@@ -15182,13 +15714,6 @@ function PatientTriage() {
     ...p,
     admissionDate: admissionDate || ''
   } : p));
-  const togglePatientPreDischargeDone = id => {
-    rememberUndo('退院前手続き変更');
-    setActivePatients(prev => prev.map(p => p.id === id ? {
-      ...p,
-      preDischargeDone: !p.preDischargeDone
-    } : p));
-  };
   const toggleChecked = (kind, id) => {
     const meta = PATIENT_CHECK_MODES[kind];
     if (!meta) return;
@@ -15461,7 +15986,7 @@ function PatientTriage() {
   };
   const updateTask = (patientId, taskId, updates) => {
     if (Object.prototype.hasOwnProperty.call(updates || {}, 'status')) rememberUndo('タスク状態変更');
-    const patch = withTaskStatusDefaults(updates);
+    const patch = { ...withTaskStatusDefaults(updates), touchedAt: Date.now() };
     setActivePatients(prev => prev.map(p => p.id === patientId ? {
       ...p,
       tasks: p.tasks.map(t => t.id === taskId ? {
@@ -15756,15 +16281,16 @@ function PatientTriage() {
     }
     window.dispatchEvent(new CustomEvent('patient-triage-scheduled-events-sync', {
       detail: {
-        events: nativeScheduledEventPayload(scheduledEvents),
+        events: [...nativeScheduledEventPayload(scheduledEvents), ...leaveNativeEvents(leaveActive, Date.now())],
         requestPermission: true
       }
     }));
   };
   // 出る時刻: 今日ぶんだけ有効。time が空なら「今日は決めない」
-  const leaveState = stats.leave && stats.leave.date === todayStr() ? stats.leave : null;
-  const leaveActive = leaveState && leaveState.time ? leaveState : null;
+
   const setLeaveTarget = time => {
+    leavePermission.current = !!time;
+    setNow(Date.now());
     setStats(prev => ({
       ...prev,
       leave: {
@@ -15785,6 +16311,7 @@ function PatientTriage() {
         ...prev.leave,
         time: next,
         extends: (prev.leave?.extends || 0) + 1,
+        prepared: true,
         nudged: 0
       }
     }));
@@ -15798,31 +16325,40 @@ function PatientTriage() {
     return rest;
   });
   // 今日の業務終了ログがあれば、もう出したあとなので出さない
-  const endedPatientToday = endDayLogs.some(log => log && log.date === todayStr() && endDayMode(log.mode) === 'patient');
+
   const lastPatientEndTime = endDayLogs.filter(log => log && log.date < todayStr() && endDayMode(log.mode) === 'patient' && log.endedTime).sort((a, b) => a.date.localeCompare(b.date)).pop()?.endedTime || '';
   const nowDate = new Date(now);
   const leaveBarVisible = !endedPatientToday && !hearth.duty?.[todayStr()] && (leaveActive ? true : !leaveState && nowDate.getHours() * 60 + nowDate.getMinutes() >= LEAVE_PROMPT_FROM_MINUTES);
+  const leaveAt = leaveActive ? leaveTargetMs(leaveActive.time, now) : null;
+  const leaveDue = loaded && !!leaveAt && now >= leaveAt && leaveActive.nudged !== 2;
+  const dismissLeave = () => setStats(prev => prev.leave?.time === leaveActive?.time ? {
+    ...prev, leave: { ...prev.leave, nudged: 2 }
+  } : prev);
   useEffect(() => {
-    if (!loaded || !leaveActive) return;
-    const target = leaveTargetMs(leaveActive.time, now);
-    if (!target) return;
-    const left = Math.ceil((target - now) / 60000);
-    const stage = left <= 0 ? 2 : left <= LEAVE_SOON_MINUTES ? 1 : 0;
-    if (stage <= (leaveActive.nudged || 0)) return;
-    setStats(prev => prev.leave ? {
-      ...prev,
-      leave: {
-        ...prev.leave,
-        nudged: stage
-      }
-    } : prev);
-    window.dispatchEvent(new CustomEvent('chibi-coach', {
-      detail: {
-        kind: 'suggest',
-        text: stage === 2 ? `${leaveActive.time}、出る時刻です。残りは明日の自分に渡して大丈夫。` : `あと${Math.max(left, 1)}分で出る時刻。新しいことは始めず、着地に入りましょう。`
-      }
-    }));
-  }, [now, loaded, leaveActive?.time, leaveActive?.nudged]);
+    if (!loaded || !leaveAt || leaveActive.nudged === 2) return;
+    const tick = () => {
+      const ms = Date.now();
+      setNow(ms);
+      if (document.hidden || leaveActive.date !== todayStr() || ms >= leaveAt) return;
+      const left = Math.ceil((leaveAt - ms) / 60000);
+      const soon = left <= LEAVE_SOON_MINUTES;
+      if (left > 30 || (soon ? leaveActive.nudged === 1 : leaveActive.prepared)) return;
+      setStats(prev => prev.leave?.time === leaveActive.time ? {
+        ...prev, leave: { ...prev.leave, prepared: true, nudged: soon ? 1 : 0 }
+      } : prev);
+      window.dispatchEvent(new CustomEvent('chibi-coach', {
+        detail: { kind: 'suggest', text: '帰宅まであと' + left + '分。' + (soon ? 'いまの作業を区切って、帰る準備をしましょう。' : '残りの仕事を確認して、明日へ引き継ぐものを決めましょう。') }
+      }));
+    };
+    tick();
+    const timers = [30, LEAVE_SOON_MINUTES, 0].map(m => leaveAt - m * 60000 - Date.now())
+      .filter(delay => delay > 0).map(delay => setTimeout(tick, delay + 50));
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      timers.forEach(id => clearTimeout(id));
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [loaded, leaveAt, leaveActive?.nudged, leaveActive?.prepared]);
   useEffect(() => {
     if (!loaded || isDailyMode || isWorkMode || !isLunchWindow(new Date())) return;
     const stamp = todayStr();
@@ -16104,10 +16640,10 @@ function PatientTriage() {
     }));
     setGeneralOpen(true);
   };
-  const addGeneralTasksBulk = titles => {
+  const addGeneralTasksBulk = (titles, fromInbox = false) => {
     const clean = (titles || []).map(t => String(t || '').trim()).filter(Boolean);
     if (!clean.length) return;
-    rememberUndo('まとめて追加');
+    rememberUndo('まとめて追加', { inbox: fromInbox === true ? planner.inbox : null });
     const now = Date.now();
     const tasks = clean.map((title, i) => ({
       id: uid(),
@@ -16149,7 +16685,7 @@ function PatientTriage() {
         syncHearthWithTask(target.title);
       }
     }
-    const patch = withTaskStatusDefaults(updates);
+    const patch = { ...withTaskStatusDefaults(updates), touchedAt: Date.now() };
     setActiveGeneralTasks(prev => prev.map(t => t.id === taskId ? {
       ...t,
       ...patch
@@ -16912,7 +17448,7 @@ function PatientTriage() {
       }));
       return;
     }
-    const totalMinutes = remaining.reduce((sum, task) => sum + estimateMinutes(task), 0);
+    const totalMinutes = remainingMinutes;
     const finishAt = new Date(Date.now() + totalMinutes * 60000);
     window.dispatchEvent(new CustomEvent('chibi-coach', {
       detail: {
@@ -17207,6 +17743,9 @@ function PatientTriage() {
     templates,
     quickPatientPresets,
     quickGeneralPresets,
+    exchange,
+    planner,
+    chartMinutes,
     quickDailyPresets,
     dailyTaskSets,
     routinePresets,
@@ -17258,6 +17797,10 @@ function PatientTriage() {
     apply(setTemplates, parsed.templates, DEFAULT_TEMPLATES);
     apply(setQuickPatientPresets, Array.isArray(parsed.quickPatientPresets) ? parsed.quickPatientPresets : parsed.quickGeneralPresets, QUICK_PATIENT_TASKS);
     apply(setQuickGeneralPresets, parsed.quickGeneralPresets, QUICK_GENERAL_TASKS);
+    if (parsed.exchange || withDefaults) setExchange(restoreExchange(parsed.exchange));
+    if (parsed.planner || withDefaults) setPlanner(normalizePlanner(parsed.planner));
+    if (chartMinuteOptions.includes(parsed.chartMinutes)) setChartMinutes(parsed.chartMinutes);
+    else if (withDefaults) setChartMinutes('3');
     apply(setQuickDailyPresets, parsed.quickDailyPresets, QUICK_DAILY_TASKS);
     apply(setDailyTaskSets, parsed.dailyTaskSets, DEFAULT_DAILY_TASK_SETS);
     apply(setRoutinePresets, parsed.routinePresets, DEFAULT_ROUTINE_PRESETS);
@@ -17613,7 +18156,7 @@ function PatientTriage() {
     });
     const t = setTimeout(() => gasPushRef.current('auto'), 3000);
     return () => clearTimeout(t);
-  }, [patients, stats, templates, quickPatientPresets, quickGeneralPresets, quickDailyPresets, dailyTaskSets, routinePresets, dailyLinks, patientLinks, closedPatientTasks, lastDoneItems, endDayLogs, rewards, pendingPatients, generalTasks, dailyPatients, dailyGeneralTasks, scheduledEvents, workModeEnabled, workItems, ntfySettings, coachCast, examCheckPrompt, runningPresets, caseMemos, hearth, loaded]);
+  }, [patients, stats, templates, quickPatientPresets, quickGeneralPresets, exchange, planner, chartMinutes, quickDailyPresets, dailyTaskSets, routinePresets, dailyLinks, patientLinks, closedPatientTasks, lastDoneItems, endDayLogs, rewards, pendingPatients, generalTasks, dailyPatients, dailyGeneralTasks, scheduledEvents, workModeEnabled, workItems, ntfySettings, coachCast, examCheckPrompt, runningPresets, caseMemos, hearth, loaded]);
   // 起動時・画面に戻ったとき(1分おき)に版を確かめる。画面を離れるとき・通信が戻ったときは未送信分をすぐ送る
   useEffect(() => {
     if (!loaded || !gasConfig.url || !gasConfig.secret) return;
@@ -17646,6 +18189,9 @@ function PatientTriage() {
     templates,
     quickPatientPresets,
     quickGeneralPresets,
+    exchange,
+    planner,
+    chartMinutes,
     quickDailyPresets,
     dailyTaskSets,
     routinePresets,
@@ -17755,7 +18301,7 @@ function PatientTriage() {
   };
   const typeMeta = id => TASK_TYPES.find(t => t.id === id) || TASK_TYPES.find(t => t.id === 'docs') || TASK_TYPES[0];
   const generalTypeMeta = id => (isDailyMode ? DAILY_TASK_TYPES.find(t => t.id === id) || DAILY_TASK_TYPES[0] : GENERAL_TASK_TYPES.find(t => t.id === id) || GENERAL_TASK_TYPES[2]);
-  const estMeta = id => ESTIMATES.find(e => e.id === id) || ESTIMATES[1];
+  const estMeta = id => ESTIMATES.find(e => e.id === id) || (chartMinuteOptions.includes(id) ? { id, label: id + '分' } : ESTIMATES[1]);
   // 表示用の同期状態。競合 > 送信中 > エラー > 未送信 > 済 の順で優先して見せる
   const gasDisplayStatus = gasSync.conflict ? 'conflict' : gasStatus === 'syncing' ? 'syncing' : gasStatus === 'error' ? 'error' : gasSync.dirty ? 'pending' : gasStatus;
   const gasStatusLabel = {
@@ -17821,6 +18367,30 @@ function PatientTriage() {
     if (mode === 'daily') return workModeEnabled ? 'work' : 'patient';
     return 'patient';
   };
+  const acceptAi = t => {
+    if (t.mode === 'plan') return;
+    if (t.mode === 'work') {
+      const item = normalizeWorkItem({
+        title: t.title, deadline: t.deadline,
+        steps: (t.steps.length ? t.steps : [t]).map(s => ({ title: s.title, deadline: s.deadline, estimate: String(s.minutes) }))
+      });
+      setWorkItems(prev => [...prev, item]);
+      setWorkModeEnabled(true);
+      return;
+    }
+    const daily = t.mode === 'daily';
+    const task = {
+      id: uid(), general: true, title: t.title, type: daily ? 'home' : 'docs',
+      status: 'todo', createdAt: Date.now(), dueDate: t.deadline || null,
+      estimate: String(t.minutes), ...(daily ? { dailyPriority: 'normal' } : {})
+    };
+    (daily ? setDailyGeneralTasks : setGeneralTasks)(prev => [...prev, task]);
+  };
+  const aiLoad = () => {
+    const tasks = [...patients.flatMap(p => p.tasks || []), ...generalTasks].filter(isActionableTask);
+    const charts = patients.filter(p => isRoundTarget(p) && !isCheckedToday(p, 'chart')).length;
+    return { count: tasks.length + charts, minutes: tasks.reduce((sum, t) => sum + plannedMinutes(t, planner), charts * Number(chartMinutes)), leave: leaveActive?.time || '' };
+  };
   const appTitle = isWorkMode ? 'わーとり！' : isDailyMode ? 'でいとり！' : 'ぺいとり！';
   const appSubtitle = isWorkMode ? '重たい仕事を、一手ずつ' : isDailyMode ? '日常タスクを今日の動ける形に分けるモード' : '患者さんと処置タスクを整理するモード';
   const nextModeTitle = nextAppMode(appMode) === 'daily' ? 'でいとり！に切り替え' : nextAppMode(appMode) === 'work' ? 'わーとり！に切り替え' : 'ぺいとり！に切り替え';
@@ -17840,8 +18410,9 @@ function PatientTriage() {
     },
     onSetPriority: pri => setPatientPriority(p.id, pri),
     onSetWard: ward => setPatientWard(p.id, ward),
+    onDischarge: isDailyMode ? null : setDischargeId,
+    onReview: isDailyMode ? null : () => setPlannerView({ id: p.id }),
     onAdmissionDateChange: admissionDate => setPatientAdmissionDate(p.id, admissionDate),
-    onTogglePreDischargeDone: () => togglePatientPreDischargeDone(p.id),
     onMoveRole: !isDailyMode ? () => p.role === 'sub' ? setMoveTarget(p) : movePatientRole(p) : null,
     onToggleAlert: alertId => togglePatientAlert(p.id, alertId),
     onAddProblem: label => addPatientProblem(p.id, label),
@@ -18018,8 +18589,8 @@ function PatientTriage() {
     val: isWorkMode ? workItems.filter(item => item.status !== 'done' && item.status !== 'abandoned').length : isDailyMode ? activeGeneralTasks.length : visiblePatients.length,
     color: 'rgba(255,255,255,.9)'
   }, {
-    label: isWorkMode ? '一手' : '未完了',
-    val: isWorkMode ? workItems.reduce((sum, item) => sum + openWorkSteps(item).length, 0) : erOnly && !isDailyMode ? visibleFlatTasks.filter(t => t.status !== 'done' && !isFutureReserved(t)).length : wardOnly && !isDailyMode ? visibleFlatTasks.filter(t => t.status !== 'done' && !isFutureReserved(t)).length + openGeneralCount : openTaskCount + openGeneralCount,
+    label: isWorkMode ? '一手' : '実行可能',
+    val: isWorkMode ? workItems.reduce((sum, item) => sum + openWorkSteps(item).length, 0) : remainingCount,
     color: 'rgba(255,255,255,.9)'
   }, {
     label: isWorkMode ? '今日の前進' : '今日の済',
@@ -18102,6 +18673,9 @@ function PatientTriage() {
       boxShadow: '0 1px 4px rgba(0,0,0,.3)'
     }
   }), activeTheme.label), React.createElement("button", {
+    onClick: () => setAiOpen(true),
+    style: { background: 'rgba(255,255,255,.16)', color: '#fff', border: '1px solid currentColor', borderRadius: 7, padding: '5px 8px', fontSize: 12 }
+  }, '🤖 AI連携' + (exchange.pending.length ? ' ' + exchange.pending.length : '')), React.createElement('button', {
     onClick: () => setWorkModeEnabled(v => !v),
     title: workModeEnabled ? 'わーとり！をタイトル切替から外す' : 'わーとり！をタイトル切替に追加',
     style: {
@@ -18313,6 +18887,7 @@ function PatientTriage() {
   }, React.createElement("button", {
     // \u5165\u53E3\u306F\u300C\u3044\u307E\u3053\u3053\u300D\u4E00\u3064\u306B\u307E\u3068\u3081\u305F\uFF08\u6B21\u306E\u4E00\u624B\u30FB\u4F4E\u71C3\u8CBB\u306E\u5165\u53E3\u306F\u5916\u3057\u305F\u3002DEVELOPMENT.md \u53C2\u7167\uFF09
     className: "btn-dark",
+    style: { paddingInline: 6 },
     onClick: toggleSpotlightMode,
     "aria-pressed": spotlightActive,
     title: spotlightActive ? '\u3044\u307E\u3053\u3053\u8868\u793A\u3092\u7D42\u3048\u308B' : '\u4E00\u89A7\u306F\u305D\u306E\u307E\u307E\u3001\u6B21\u306E\u4E00\u624B\u306E\u60A3\u8005\u3060\u3051\u3092\u7167\u3089\u3059'
@@ -18332,14 +18907,14 @@ function PatientTriage() {
     style: filterButtonStyle(wardOnly)
   }, "🏥"), React.createElement("button", {
     className: `btn-ghost dock-icon${erOnly ? ' btn-ghost-active' : ''}`,
-    onClick: () => setErOnly(v => {
-      const next = !v;
-      if (next) {
+    onClick: () => {
+      if (dischargeMode) setCheckMode('');
+      if (!erOnly) {
         setWardOnly(false);
         if (suggestion?.fromGeneral || suggestion?.task && suggestion.task.patientPriority !== 'er') setSuggestion(null);
       }
-      return next;
-    }),
+      setErOnly(!erOnly);
+    },
     "aria-label": "ERのみ",
     "aria-pressed": erOnly,
     title: erOnly ? "\u60A3\u8005\u8868\u793A\u3068\u6B21\u306E\u4E00\u624B\u3092ER\u306E\u307F\u306B\u7D5E\u308A\u8FBC\u307F\u4E2D" : "\u60A3\u8005\u8868\u793A\u3068\u6B21\u306E\u4E00\u624B\u3092ER\u306E\u307F\u306B\u7D5E\u308A\u8FBC\u3080",
@@ -18357,12 +18932,19 @@ function PatientTriage() {
       style: {
         whiteSpace: 'nowrap',
         flexShrink: 0,
-        ...filterButtonStyle(active)
+        ...filterButtonStyle(active), paddingInline: 4
       }
     }, `${meta.icon} `, React.createElement("span", {
       className: "round-dock-label"
     }, `${meta.label} `), `${checkedCounts[kind]}/${checkTargets.length}`);
-  })), !focusMode && React.createElement("div", {
+  }), !isDailyMode && React.createElement('button', {
+    className: 'btn-ghost' + (dischargeMode ? ' btn-ghost-active' : ''),
+    onClick: () => { setCheckMode(dischargeMode ? '' : 'discharge'); if (!dischargeMode) setErOnly(false); },
+    'aria-pressed': dischargeMode,
+    'aria-label': '退院調整開始 ' + startedCount + '人／退院調整対象 ' + dischargeTargets.length + '人',
+    title: '退院調整開始／重症度低の受け持ち',
+    style: { ...filterButtonStyle(dischargeMode), paddingInline: 4, whiteSpace: 'nowrap', flexShrink: 0 }
+  }, '退院 ' + startedCount + '/' + dischargeTargets.length)), !focusMode && React.createElement("div", {
     className: "action-cluster action-cluster-tools"
   }, !isDailyMode && React.createElement("button", {
     className: "btn-dark",
@@ -18685,11 +19267,20 @@ function PatientTriage() {
       flexDirection: 'column',
       gap: 10
     }
-  }, !isDailyMode && !checkMode && leaveBarVisible && React.createElement(LeaveTargetBar, {
+  }, !isDailyMode && !checkMode && React.createElement('div', {
+    style: { display: 'flex', gap: 6, flexWrap: 'wrap' }
+  }, React.createElement('button', {
+    className: 'btn-sm', style: { ...patientToolStyle, minHeight: 36, whiteSpace: 'normal', flexWrap: 'wrap' }, onClick: () => setPlannerView({})
+  }, '🧠 脳内退避' + (planner.inbox.trim() ? ' ●' : '') + ' ｜ 3日以上 ' + stale.length + '件' + ' ｜ 🌙 ' + (planner.note && planner.date < todayStr() ? '昨日までの引き継ぎあり' : '明日の自分へ')),
+  ...visiblePatients.filter(reviewDue).map(p => React.createElement('button', {
+    key: p.id, className: 'btn-sm', style: { ...patientToolStyle, whiteSpace: 'normal', overflowWrap: 'anywhere' }, onClick: () => setPlannerView({ id: p.id })
+  }, '🧭 ' + p.name + 'を見直す'))),
+  !isDailyMode && !checkMode && leaveBarVisible && React.createElement(LeaveTargetBar, {
+    remainingMinutes,
     now: now,
     leave: leaveActive,
     lastEnd: lastPatientEndTime,
-    openCount: openTaskCount,
+    remainingSummary: (erOnly ? 'ERのみ' : wardOnly ? '病棟のみ' : '全体') + 'の実行可能タスク ' + remainingCount + '件（' + remainingSummary + '）',
     onSet: setLeaveTarget,
     onSkip: () => setLeaveTarget(''),
     onDuty: toggleHearthDuty,
@@ -18716,13 +19307,17 @@ function PatientTriage() {
     onSaveItem: saveHearthItem,
     onRemoveItem: removeHearthItem,
     onToggleDuty: toggleHearthDuty
-  }), !isDailyMode && checkMode && React.createElement(CheckPanel, {
+  }), dischargeMode && React.createElement('div', {
+    style: { fontSize: 12, color: 'var(--text-2)' }
+  }, dischargeTargets.length ? '調整開始 ' + startedCount + '人 ／ 対象 ' + dischargeTargets.length + '人（低・中止を除く）・詰まり優先' : '退院調整の対象者はいません（重症度「低」のうち中止中を除く）',
+  React.createElement('button', { className: 'btn-sm', onClick: () => setCheckMode('') }, '✕ 戻る')),
+  !dischargeMode && !isDailyMode && checkMode && React.createElement(CheckPanel, {
     mode: checkMode,
     summary: checkWardSummary,
     total: checkTargets.length,
     done: checkedCounts[checkMode] || 0,
     onReset: () => resetChecks(checkMode)
-  }), visiblePatients.length === 0 && (isDailyMode || subPatients.length === 0) && React.createElement("div", {
+  }), !dischargeMode && visiblePatients.length === 0 && (isDailyMode || subPatients.length === 0) && React.createElement("div", {
     style: {
       textAlign: 'center',
       padding: '56px 20px',
@@ -18733,7 +19328,7 @@ function PatientTriage() {
       background: 'rgba(255,255,255,.5)',
       fontWeight: 500
     }
-  }, erOnly && !isDailyMode ? "\u8868\u793A\u4E2D\u306EER\u60A3\u8005\u306F\u3044\u307E\u305B\u3093" : "\u307E\u305A\u306F\u53D7\u3051\u6301\u3061\u30921\u4EBA\u8FFD\u52A0\u3057\u3066\u304F\u3060\u3055\u3044"), displayPatients.map(renderPatientCard), !isDailyMode && !checkMode && React.createElement(SubPatientSection, {
+  }, erOnly && !isDailyMode ? "\u8868\u793A\u4E2D\u306EER\u60A3\u8005\u306F\u3044\u307E\u305B\u3093" : "\u307E\u305A\u306F\u53D7\u3051\u6301\u3061\u30921\u4EBA\u8FFD\u52A0\u3057\u3066\u304F\u3060\u3055\u3044"), dischargeMode ? dischargeTargets.map(patient => React.createElement(DischargeRow, { key: patient.id, patient, open: setDischargeId })) : displayPatients.map(renderPatientCard), !isDailyMode && !checkMode && React.createElement(SubPatientSection, {
     patients: subPatients,
     open: subPatientsOpen,
     onToggleOpen: () => setSubPatientsOpen(value => !value),
@@ -19386,7 +19981,12 @@ function PatientTriage() {
       fontSize: 13,
       padding: '8px 16px'
     }
-  }, "\u5165\u529B\u3059\u308B"))))), gasDialog && React.createElement(GasConfigDialog, {
+  }, "\u5165\u529B\u3059\u308B"))))), aiOpen && React.createElement(AiCenter, {
+    state: exchange, setState: setExchange, work: workItems.filter(t => !['done', 'abandoned'].includes(t.status)),
+    daily: dailyGeneralTasks.filter(t => t.status !== 'done'), general: generalTasks.filter(t => t.status !== 'done'),
+    patientOptions: aiPatientOptions(patients, planner, chartMinutes), patientTotal: patients.length,
+    load: aiLoad(), accept: acceptAi, close: () => setAiOpen(false)
+  }), gasDialog && React.createElement(GasConfigDialog, {
     config: gasConfig,
     onSave: cfg => {
       setGasConfig(cfg);
@@ -19395,6 +19995,10 @@ function PatientTriage() {
     },
     onCancel: () => setGasDialog(false)
   }), remainingTaskDialogOpen && React.createElement(RemainingTaskDialog, {
+    minutesFor,
+    chartMinutes,
+    setChartMinutes,
+    remainingSummary,
     patientTasks: remainingPatientTasks,
     generalTasks: remainingGeneralTasks,
     scheduledEvents: scheduledEvents,
@@ -19636,7 +20240,41 @@ function PatientTriage() {
       setImportDialog(false);
       setImportText('');
     }
-  }), endDayConfirm && React.createElement("div", {
+  }), dischargePatient && !isDailyMode && !isWorkMode && React.createElement(DischargeDialog, {
+    key: dischargePatient.id, patient: dischargePatient, close: () => setDischargeId(null),
+    save: ({ done, ...discharge }) => {
+      rememberUndo('退院戦略');
+      setPatients(prev => prev.map(p => p.id === dischargeId ? { ...p, discharge, preDischargeDone: done } : p));
+      setDischargeId(null);
+      showToast(discharge.paused ? '退院調整を中止中です。記録は保存しました' : '退院戦略を保存しました');
+    }
+  }), plannerView && !isDailyMode && !isWorkMode && React.createElement(PlannerDialog, {
+    patient: reviewPatient, planner, patch: patchPlanner, stale,
+    close: () => setPlannerView(null),
+    markReviewed: t => t.general ? updateGeneralTask(t.id, { touchedAt: Date.now() }) : updateTask(t.patientId, t.id, { touchedAt: Date.now() }),
+    transfer: () => {
+      if (!planner.inbox.trim()) return;
+      addGeneralTasksBulk(planner.inbox.split('\n'), true);
+      patchPlanner({ inbox: '' });
+    },
+    saveReview: review => {
+      rememberUndo('作戦会議');
+      setPatients(prev => prev.map(p => p.id === reviewPatient.id ? { ...p, review } : p));
+      setPlannerView(null);
+      showToast('作戦会議を保存しました');
+    }
+  }), leaveDue && React.createElement('div', {
+    className: 'dialog-bg', style: { zIndex: 9500 }
+  }, React.createElement('div', {
+    className: 'dialog', role: 'alertdialog', 'aria-modal': true, 'aria-label': '帰宅目標の時刻です',
+    style: { display: 'grid', gap: 14, maxWidth: 380, color: 'var(--text)' }
+  }, React.createElement('strong', { style: { fontSize: 22 } }, '🚪 ' + leaveActive.time + ' 帰宅の時間です'),
+  React.createElement('div', null, 'おつかれさまでした。残った仕事は「明日の自分へ」に書いておけます。'),
+  React.createElement('button', { className: 'btn-green', style: { minHeight: 44 }, onClick: dismissLeave }, '確認して閉じる'),
+  React.createElement('button', {
+    className: 'btn-sm', style: { minHeight: 40, justifyContent: 'center', color: 'var(--accent)', fontSize: 14 },
+    onClick: extendLeaveTarget
+  }, '帰宅目標を' + LEAVE_EXTEND_MINUTES + '分延長'))), endDayConfirm && React.createElement("div", {
     className: "dialog-bg",
     onClick: () => setEndDayConfirm(false)
   }, React.createElement("div", {
@@ -19661,7 +20299,11 @@ function PatientTriage() {
       lineHeight: 1.7,
       fontWeight: 600
     }
-  }, isDailyMode ? "\u5C31\u5BDD\u524D\u306E\u533A\u5207\u308A\u3068\u3057\u3066\u3001\u5B8C\u4E86\u6E08\u307F\u30BF\u30B9\u30AF " : "\u696D\u52D9\u7D42\u4E86\u3068\u3057\u3066\u3001\u5B8C\u4E86\u6E08\u307F\u30BF\u30B9\u30AF ", doneTaskCount, " \u4EF6\u3092\u4E00\u62EC\u3067\u7247\u3065\u3051\u307E\u3059\u3002\u672A\u5B8C\u4E86\u30BF\u30B9\u30AF\u306F\u6B8B\u308A\u307E\u3059\u3002"), React.createElement("div", {
+  }, isDailyMode ? "\u5C31\u5BDD\u524D\u306E\u533A\u5207\u308A\u3068\u3057\u3066\u3001\u5B8C\u4E86\u6E08\u307F\u30BF\u30B9\u30AF " : "\u696D\u52D9\u7D42\u4E86\u3068\u3057\u3066\u3001\u5B8C\u4E86\u6E08\u307F\u30BF\u30B9\u30AF ", doneTaskCount, " \u4EF6\u3092\u4E00\u62EC\u3067\u7247\u3065\u3051\u307E\u3059\u3002\u672A\u5B8C\u4E86\u30BF\u30B9\u30AF\u306F\u6B8B\u308A\u307E\u3059\u3002"), !isDailyMode && React.createElement('label', { style: { display: 'block', marginBottom: 12, fontSize: 13 } },
+    '🌙 明日の自分へ（自動保存）', React.createElement('textarea', {
+      className: 'inp', rows: 2, value: planner.note,
+      onChange: e => patchPlanner({ note: e.target.value, date: todayStr() })
+    })), React.createElement("div", {
     style: {
       display: 'flex',
       justifyContent: 'flex-end',
