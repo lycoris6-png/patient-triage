@@ -1382,7 +1382,7 @@ body.rpg-mode .chibi-coach.banter .chibi-coach-bubble {
 <body>
 <div id="root"></div>
 <script src="dialogue.js?v=20260829-banter-v1"></script>
-<script src="dialogue-packs.js?v=20261203-winter-v1"></script>
+<script src="dialogue-packs.js?v=20261221-everyday"></script>
 <script src="coach-library.js?v=20261029-yufi-v1"></script>
 <script src="coach-workshop.js"></script>
 <script src="prototype_unified_triage.app.js?v=20260821-gray-sangrail"></script>
@@ -1544,8 +1544,8 @@ body.rpg-mode .chibi-coach.banter .chibi-coach-bubble {
     return fmt(meta && meta.count ? set.some : set.none, meta || {});
   };
   const patientCheckLineFor = (who, checkKind) => {
-    const set = ((D.patientChecks || {})[checkKind] || {})[who];
-    return Array.isArray(set) && set.length ? pick(set) : '';
+    const set = linesFor(who, 'patient')[checkKind] || D.patientChecks?.[checkKind]?.[who];
+    return Array.isArray(set) && set.length ? pickLine(set) : '';
   };
   const banterFor = mode => ((D.banter || {})[mode === 'work' ? 'work' : mode === 'daily' ? 'daily' : 'patient'] || []);
   const banterChanceFor = kind => {
@@ -1611,7 +1611,7 @@ body.rpg-mode .chibi-coach.banter .chibi-coach-bubble {
     const item = pick(candidates);
     const preferredActor = item.actor && isActorEnabled(item.actor) ? item.actor : (item.actors || []).find(isActorEnabled);
     if (!preferredActor || !cast[preferredActor]) return null;
-    const text = pick(item.lines);
+    const text = pickLine(item.lines);
     const firstSpeaker = (String(text).match(/^([^「」\n]+)「/) || [])[1] || '';
     const firstActor = item.actors.find(who => (charMeta(who).name || '') === firstSpeaker) || preferredActor;
     const orderedActors = [firstActor, ...item.actors.filter(who => who !== firstActor)].slice(0, 2);
@@ -1646,6 +1646,14 @@ body.rpg-mode .chibi-coach.banter .chibi-coach-bubble {
   }
 
   const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+  const previousLines = new WeakMap();
+  function pickLine(lines) {
+    const previous = previousLines.get(lines);
+    const choices = lines.filter(line => line !== previous);
+    const line = pick(choices.length ? choices : lines);
+    previousLines.set(lines, line);
+    return line;
+  }
   const STORAGE_KEY_FOR_REWARDS = 'patient-triage-v1';
   function readRewards(){
     try {
@@ -1912,7 +1920,7 @@ body.rpg-mode .chibi-coach.banter .chibi-coach-bubble {
       renderBanterText(banter.text);
     } else {
       const checkLine = effectiveKind === 'allclear' && meta?.checkKind ? patientCheckLineFor(who, meta.checkKind) : '';
-      const selectedLine = customText || rewardOverride || checkLine || (effectiveKind === 'estimate' ? (estimateFor(who, currentMode, meta) || pick(lines.idle || FALLBACK_LINES)) : pick(lines[effectiveKind] || lines.idle || FALLBACK_LINES));
+      const selectedLine = customText || rewardOverride || checkLine || (effectiveKind === 'estimate' ? (estimateFor(who, currentMode, meta) || pick(lines.idle || FALLBACK_LINES)) : pickLine(lines[effectiveKind] || lines.idle || FALLBACK_LINES));
       pairedCoachLine = String(selectedLine).includes('\n');
       if (pairedCoachLine) renderBanterText(selectedLine);
       else textEl.textContent = selectedLine;
