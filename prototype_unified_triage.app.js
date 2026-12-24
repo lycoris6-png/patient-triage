@@ -3017,7 +3017,7 @@ function SpotlightBar({
     style: {
       position: 'sticky',
       top: 8,
-      zIndex: 60,
+      zIndex: 30,
       marginBottom: 12,
       padding: '8px 10px',
       display: 'grid',
@@ -3188,6 +3188,9 @@ function SpotlightBar({
     }
   }, "↻ もう一度")));
 }
+const preDischargeLabels = ['カルテ退院決定', '退院前処方', '退院後通院予約', 'サマリーまとめ'];
+const preDischargeItems = patient => preDischargeLabels.map((_, i) =>
+  !!patient.preDischargeDone || patient.discharge?.preItems?.[i] === true);
 const dischargeStages = ['退院先把握', '家族・施設IC', '資料送付', '退院日決定', '退院前タスク'];
 const dischargeMarks = ['📍', '💬', '📨', '📅', '📋'];
 const patientToolStyle = {
@@ -3212,10 +3215,10 @@ const dischargeChecks = p => {
     p.preDischargeDone ? d?.preDischargeDate || '' : null].map(v => typeof v === 'string' ? v : null);
 };
 const manualDischargeStart = d => !!(d?.started || d?.stage === 4 || d?.checks?.[3] != null);
-const autoDischargeStart = checks => checks.slice(1).some(v => v !== null);
+const autoDischargeStart = (checks, items) => checks.slice(1).some(v => v !== null) || !!items?.some(Boolean);
 const dischargeReady = checks => checks.every(v => v !== null);
 const dischargeVisible = p => getPri(p) === 'low' && !p.discharge?.paused;
-const dischargeStarted = p => !p.discharge?.paused && (manualDischargeStart(p.discharge) || autoDischargeStart(dischargeChecks(p)));
+const dischargeStarted = p => !p.discharge?.paused && (manualDischargeStart(p.discharge) || autoDischargeStart(dischargeChecks(p), preDischargeItems(p)));
 const dischargeBlocked = p => !!p.discharge?.blocker?.trim();
 const dischargeLabel = p => dischargeMarks[dischargeChecks(p).indexOf(null)] || '🧳';
 const dischargeHint = checks => dischargeReady(checks) ? '退院前待機' : '次は' + dischargeStages[checks.indexOf(null)];
@@ -3242,6 +3245,7 @@ function DischargeRow({ patient, open }) {
 function DischargeDialog({ patient, close, save }) {
   const h = React.createElement;
   const [draft, setDraft] = React.useState(() => ({
+    preItems: preDischargeItems(patient),
     paused: !!patient.discharge?.paused,
     started: manualDischargeStart(patient.discharge),
     plannedDate: patient.discharge?.plannedDate || '',
@@ -3250,6 +3254,13 @@ function DischargeDialog({ patient, close, save }) {
   }));
   const initial = React.useRef(draft).current;
   const changed = JSON.stringify(initial) !== JSON.stringify(draft);
+  const autoStarted = autoDischargeStart(draft.checks, draft.preItems);
+  const updatePreItems = (checked, index = null) => setDraft(prev => {
+    const preItems = prev.preItems.map((old, j) => index === null || j === index ? checked : old);
+    const completed = preItems.every(Boolean);
+    const date = completed ? prev.checks[4] ?? initial.checks[4] ?? dailyScheduleDate() : null;
+    return { ...prev, preItems, checks: [...prev.checks.slice(0, 4), date] };
+  });
   const requestClose = async () => {
     if (!changed || await appConfirm({ title: '退院戦略を保存せず閉じますか？', confirmText: '保存せず閉じる', cancelText: '編集に戻る' })) close();
   };
@@ -3274,8 +3285,8 @@ function DischargeDialog({ patient, close, save }) {
           : '中止すると記録を残したまま、マークと退院集計から外れます。')),
       field('destination', '退院先', '自宅・転院・施設など'),
       h('label', { style: { ...patientPanelStyle, display: 'flex', alignItems: 'center', gap: 6 } }, h('input', {
-        type: 'checkbox', checked: !draft.paused && (draft.started || autoDischargeStart(draft.checks)),
-        disabled: draft.paused || autoDischargeStart(draft.checks), style: { accentColor: 'var(--accent)' },
+        type: 'checkbox', checked: !draft.paused && (draft.started || autoStarted),
+        disabled: draft.paused || autoStarted, style: { accentColor: 'var(--accent)' },
         onChange: e => setDraft({ ...draft, started: e.target.checked })
       }), '退院調整開始'),
       !draft.paused && h('small', { style: { color: 'var(--text-2)' } }, '退院先把握だけなら開始前のままです。他の項目をチェックすると自動で開始します。'),
@@ -3289,8 +3300,8 @@ function DischargeDialog({ patient, close, save }) {
         } }, h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, minHeight: 32, flex: '1 1 150px' } },
           h('input', {
             type: 'checkbox', checked: date !== null, style: { width: 19, height: 19, accentColor: 'var(--accent)' },
-            onChange: e => update(e.target.checked ? initial.checks[i] ?? dailyScheduleDate() : null)
-          }), label),
+            onChange: e => i === 4 ? updatePreItems(e.target.checked) : update(e.target.checked ? initial.checks[i] ?? dailyScheduleDate() : null)
+          }), label, i === 4 && ' ' + draft.preItems.filter(Boolean).length + '/4'),
         date !== null && h('label', { style: { fontSize: 12, maxWidth: '100%' } },
           i === 3 ? '決定日 ' : date ? '実施日 ' : '日付未設定 ',
           h('input', {
@@ -3302,8 +3313,15 @@ function DischargeDialog({ patient, close, save }) {
           h('input', { type: 'date', className: 'inp', value: draft.plannedDate,
             style: { width: 156, maxWidth: '100%', fontSize: 16 },
             onChange: e => setDraft({ ...draft, plannedDate: e.target.value }) })),
-        i === 4 && h('small', { style: { flexBasis: '100%', color: 'var(--text-2)' } },
-          'カルテ退院決定・退院前処方・退院後通院予約・サマリーまとめ'));
+        i === 4 && h('div', { style: {
+          flexBasis: '100%', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(132px, 1fr))', gap: 4
+        } }, preDischargeLabels.map((text, j) => h('label', { key: text, style: {
+          display: 'flex', alignItems: 'center', gap: 4, minHeight: 40, fontSize: 13,
+          borderRadius: 8, background: 'var(--surface)', cursor: 'pointer'
+        } }, h('input', {
+          type: 'checkbox', checked: draft.preItems[j], style: { width: 17, height: 17, flexShrink: 0, accentColor: 'var(--accent)' },
+          onChange: e => updatePreItems(e.target.checked, j)
+        }), text))));
       }),
       oldWaiting(patient.discharge) !== null && h('small', null, '以前の退院前待機の記録　' + (oldWaiting(patient.discharge) || '日付未設定')),
       field('blocker', '詰まり・返事待ち（解消したら空欄）', '例　施設からの折り返し待ち'),
@@ -4405,7 +4423,7 @@ function PatientCard({
   const preDischargeChip = showPatientMeta && dischargeVisible(patient) && React.createElement(onDischarge ? 'button' : 'span', {
     type: onDischarge ? 'button' : undefined,
     onClick: onDischarge ? e => { e.stopPropagation(); onDischarge(patient.id); } : undefined,
-    title: '退院戦略・' + dischargeStatus(patient),
+    className: 'discharge-mark', title: '退院戦略・' + dischargeStatus(patient),
     'aria-label': '退院戦略・' + dischargeStatus(patient) + (dischargeBlocked(patient) ? '・詰まりあり' : ''),
     style: {
       ...metaChipStyle, fontSize: 14, padding: '2px 5px', minHeight: 22, cursor: onDischarge ? 'pointer' : 'default',
@@ -17529,6 +17547,13 @@ function PatientTriage() {
     } : null);
   }, [loaded, focusMode, appMode]);
   const spotlightActive = spotlightMode && !isWorkMode;
+  const jumpToSpotlight = behavior => {
+    const card = document.getElementById(`patient-card-${spotlightPatientId}`);
+    if (!card || !spotlightPatientId) return;
+    const bar = document.querySelector('[aria-label="いまここ"][role="region"]');
+    card.style.scrollMarginTop = ((bar?.offsetHeight || 100) + 20) + 'px';
+    card.scrollIntoView({ behavior, block: 'start' });
+  };
   const spotlightPatientId = spotlightActive && suggestion?.task && !suggestion.fromGeneral ? suggestion.task.patientId : '';
   const spotlightTaskId = spotlightActive && suggestion?.task ? suggestion.task.id : '';
   // 照らしているタスクが完了・保留・削除されたら、次の一手を自動で選び直す
@@ -17547,10 +17572,7 @@ function PatientTriage() {
     });
     const timer = setTimeout(() => {
       const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      document.getElementById(`patient-card-${spotlightPatientId}`)?.scrollIntoView({
-        behavior: reduce ? 'auto' : 'smooth',
-        block: 'start'
-      });
+      jumpToSpotlight(reduce ? 'auto' : 'smooth');
     }, 80);
     return () => clearTimeout(timer);
   }, [spotlightPatientId, spotlightTaskId]);
@@ -19236,12 +19258,7 @@ function PatientTriage() {
       snoozeSuggestedTask();
       suggestNext(false);
     },
-    onJump: () => {
-      const id = spotlightPatientId ? `patient-card-${spotlightPatientId}` : '';
-      if (id) document.getElementById(id)?.scrollIntoView({
-        block: 'start'
-      });
-    },
+    onJump: () => jumpToSpotlight('auto'),
     onExit: toggleSpotlightMode,
     undoLabel: undoEntry ? undoEntry.label || '\u76F4\u524D\u306E\u64CD\u4F5C' : '',
     onUndo: undoLast,
@@ -20459,7 +20476,7 @@ function PatientTriage() {
     className: 'btn-sm', style: { minHeight: 40, justifyContent: 'center', color: 'var(--accent)', fontSize: 14 },
     onClick: extendLeaveTarget
   }, '帰宅目標を' + LEAVE_EXTEND_MINUTES + '分延長'))), endDayConfirm && React.createElement("div", {
-    className: "dialog-bg",
+    className: "dialog-bg", style: { zIndex: 9500 },
     onClick: () => setEndDayConfirm(false)
   }, React.createElement("div", {
     className: "dialog",

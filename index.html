@@ -1342,30 +1342,60 @@ body.rpg-mode .alert-bar .time-tag.past {
 }
 
 body.rpg-mode .toast,
-body.rpg-mode .chibi-coach-bubble {
-  font-family: 'Noto Sans JP', 'Yu Gothic', 'Hiragino Sans', sans-serif !important;
-  font-size: 15px !important;
-  line-height: 1.7 !important;
-  letter-spacing: .02em !important;
-  font-weight: 700 !important;
-  background: #050B1F !important;
-  border: 3px double #f8fafc !important;
-  border-radius: 4px !important;
-  color: #fff !important;
-  box-shadow: 0 0 0 2px #020617, var(--shadow) !important;
+body:not(.rpg-mode) .discharge-mark {
+  background: #364769 !important;
+  border-color: #293856 !important;
+  color: white !important;
+  font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
 }
 
-body.rpg-mode .chibi-coach-bubble {
-  padding: 12px 14px !important;
-  max-width: 78vw !important;
+body.rpg-mode .chibi-coach-bubble,
+body.rpg-mode .chibi-coach-banter-turn {
+  font-family: 'BestTenDOT', 'MS Gothic', monospace !important;
+  font-size: 16px !important;
+  font-weight: 400 !important;
+  line-height: 1.55 !important;
+  letter-spacing: 0 !important;
+  color: white !important;
+  background: #07142f !important;
+  border: 2px solid white !important;
+  border-radius: 9px !important;
+  box-shadow: 0 0 0 2px #020617 !important;
+  padding: 9px 11px !important;
+  overflow-wrap: anywhere;
+  text-shadow: none !important;
+  animation: none;
 }
-
-body.rpg-mode .chibi-coach.banter .chibi-coach-bubble {
-  padding: 12px 14px !important;
-  background: #050B1F !important;
-  border: 3px double #f8fafc !important;
-  box-shadow: 0 0 0 2px #020617, var(--shadow) !important;
-  backdrop-filter: blur(10px);
+body.rpg-mode .chibi-coach-text,
+body.rpg-mode .chibi-coach-banter-turn > span {
+  font: inherit !important;
+  color: inherit !important;
+}
+body.rpg-mode .chibi-coach-bubble::before,
+body.rpg-mode .chibi-coach-banter-turn::before {
+  display: block;
+  width: 13px;
+  height: 13px;
+  left: -8px;
+  bottom: 11px;
+  border-left: 2px solid white;
+  border-bottom: 2px solid white;
+  box-shadow: -2px 2px #020617;
+}
+/* 二人一組の立ち絵でも、台詞ごとに吹き出しを分ける。 */
+body.rpg-mode .chibi-coach-bubble:has(.chibi-coach-banter-turn) {
+  padding: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none;
+}
+body.rpg-mode .chibi-coach-bubble:has(.chibi-coach-banter-turn)::before {
+  display: none;
+}
+body.rpg-mode .chibi-coach-banter-turn + .chibi-coach-banter-turn {
+  margin-top: 10px;
+  background: #15294c !important;
 }
 
 @media (max-width: 560px) {
@@ -1385,7 +1415,7 @@ body.rpg-mode .chibi-coach.banter .chibi-coach-bubble {
 <script src="dialogue-packs.js?v=20261221-everyday"></script>
 <script src="coach-library.js?v=20261029-yufi-v1"></script>
 <script src="coach-workshop.js"></script>
-<script src="prototype_unified_triage.app.js?v=20260821-gray-sangrail"></script>
+<script src="prototype_unified_triage.app.js?v=20261225-bubbles"></script>
 
 
 
