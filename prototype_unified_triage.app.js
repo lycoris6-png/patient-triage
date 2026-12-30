@@ -4322,7 +4322,7 @@ function PatientCard({
       paddingLeft: 24,
       minWidth: 0
     }
-  }, ['round', 'chart'].map(kind => {
+  }, onToggleCheck && ['round', 'chart'].map(kind => {
     const meta = PATIENT_CHECK_MODES[kind];
     if (!isRoundTarget(patient)) return signalSlot(kind, '', 'off', `${meta.label}: 対象外`, 30);
     const checkedKind = isCheckedToday(patient, kind);
@@ -6695,6 +6695,8 @@ function GasConfigDialog({
   }, "\u4FDD\u5B58"))));
 }
 const normalizePlanner = value => ({
+  stillRecords: value?.stillRecords || {},
+  roundsOffDay: typeof value?.roundsOffDay === 'string' ? value.roundsOffDay : '',
   inbox: typeof value?.inbox === 'string' ? value.inbox : '',
   note: typeof value?.note === 'string' ? value.note : '',
   date: value?.date || '',
@@ -6811,6 +6813,7 @@ function RemainingTaskDialog({
   minutesFor,
   chartMinutes,
   setChartMinutes,
+  roundsOff, setRoundsOff,
   remainingSummary,
   patientTasks,
   generalTasks,
@@ -7056,6 +7059,11 @@ function RemainingTaskDialog({
   }, "予定 ", upcomingEvents.length, "件")), !isDailyMode && React.createElement('div', {
     style: { fontSize: 12, lineHeight: 1.8, marginBottom: 8 }
   }, remainingSummary, React.createElement('div', null, '保留・未来の予約・予定は見積対象外'),
+  React.createElement('label', { style: { display: 'flex', gap: 7, alignItems: 'center', minHeight: 42, fontSize: 14, fontWeight: 800 } },
+    React.createElement('input', { type: 'checkbox', checked: roundsOff,
+      style: { width: 19, height: 19, accentColor: 'var(--accent)' },
+      onChange: e => setRoundsOff(e.target.checked) }), '今日は回診・カルテなし'),
+  roundsOff ? React.createElement('div', null, '自動のカルテ分を除外中。朝6時に通常に戻ります。') :
   React.createElement('label', null, 'カルテ1件の見積 ', React.createElement('select', {
     className: 'btn-sm',
     value: chartMinutes,
@@ -7664,7 +7672,7 @@ const buildWatchTallyPayload = running => running?.mode === 'tally' ? {
   sessionId: watchTallySessionId(running), title: running.title || '件数カウンター',
   currentCount: running.currentCount || 0, targetCount: running.targetCount || 0, paused: !!running.pausedAt
 } : null;
-const buildWatchStatePayload = ({ mode, patients, generalTasks, doneToday, remaining, runningTask }) => ({
+const buildWatchStatePayload = ({ mode, patients, generalTasks, doneToday, remaining, runningTask, roundsOff }) => ({
   schemaVersion: WATCH_STATE_SCHEMA_VERSION,
   generatedAt: Date.now(),
   workday: todayStr(),
@@ -7672,7 +7680,7 @@ const buildWatchStatePayload = ({ mode, patients, generalTasks, doneToday, remai
   stats: { doneToday, remaining },
   tally: buildWatchTallyPayload(runningTask),
   tasks: buildWatchTasksPayload(patients, generalTasks),
-  roundCheck: mode === 'patient' ? buildWatchRoundCheckPayload(patients) : { total: 0, done: 0, patients: [] }
+  roundCheck: mode === 'patient' && !roundsOff ? buildWatchRoundCheckPayload(patients) : { total: 0, done: 0, patients: [] }
 });
 // Androidホーム画面ウィジェット専用。Watch payloadとは独立させ、両モードを常に同期する。
 const WIDGET_STATE_SCHEMA_VERSION = 1;
@@ -14138,7 +14146,7 @@ function WorkingTriageView({
 }
 // Derived view only: all writes use the existing patient/task handlers and undo.
 function PatientEnergyPanel({ patients, attentionPatients = patients, generalTasks, compact, selectedId, onSelect, onExit,
-  onCheck, onDone, onResume, onQuick, quickTasks, onGeneralDone, onUndo, undoLabel, now }) {
+  roundsOff, onCheck, onDone, onResume, onQuick, quickTasks, onGeneralDone, onUndo, undoLabel, now }) {
   const h = React.createElement;
   const buttonStyle = { minHeight: 48, padding: '9px 12px', fontSize: 14, fontWeight: 700, whiteSpace: 'normal', overflowWrap: 'anywhere' };
   const rowStyle = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, minWidth: 0 };
@@ -14227,7 +14235,7 @@ function PatientEnergyPanel({ patients, attentionPatients = patients, generalTas
       h('button', { type: 'button', className: 'btn-ghost', style: { ...buttonStyle, marginLeft: 'auto' },
         onClick: () => onSelect(patient?.id || '') }, '簡易モードを開く')),
     h('div', { 'aria-label': '今日のサマリー', style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 } },
-      summaryItems.map(item => h('div', { key: item.label, style: {
+      (roundsOff ? summaryItems.slice(0, 2) : summaryItems).map(item => h('div', { key: item.label, style: {
         minWidth: 0, padding: '10px 12px', textAlign: 'center', border: '1.5px solid var(--border-2)',
         borderRadius: 12, background: 'var(--surface)', boxShadow: 'var(--shadow-xs)', opacity: item.value === 0 ? .55 : 1
       } }, h('div', { style: { color: item.warn ? '#B45309' : 'var(--text)', fontSize: 22, fontWeight: 900, lineHeight: 1.15 } },
@@ -14260,7 +14268,7 @@ function PatientEnergyPanel({ patients, attentionPatients = patients, generalTas
         patient.medHoldNote && h('p', { style: { margin: '8px 0 0', fontSize: 14, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, `中断薬：${patient.medHoldNote}`),
         (patient.problems || []).filter(p => !p.resolved).map(p => h('p', { key: p.id, style: { margin: '6px 0 0', fontSize: 14, overflowWrap: 'anywhere' } }, `未解決：${p.label}`))),
       h('div', { style: boxStyle }, h('strong', { style: { display: 'block', marginBottom: 8, fontSize: 14 } }, '🩺 回診・カルテ'),
-        isRoundTarget(patient) ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 } }, ['round', 'chart'].map(kind => {
+        !roundsOff && isRoundTarget(patient) ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 } }, ['round', 'chart'].map(kind => {
           const checked = isCheckedToday(patient, kind);
           return h('button', {
             key: kind, type: 'button', className: checked ? 'btn-dark' : 'btn-ghost', style: {
@@ -14340,7 +14348,7 @@ function aiPatientIdentity(patient) {
   // 保存済みの端末内共有設定は従来通り内部IDと部屋番号の組で照合する。
   return { key: JSON.stringify([patient.id, room]), code: room + '-' + suffix };
 }
-function aiPatientOptions(patients, planner, chartMinutes) {
+function aiPatientOptions(patients, planner, chartMinutes, roundsOff = planner.roundsOffDay === todayStr()) {
   const counts = new Map();
   const entries = patients.flatMap(patient => {
     const identity = aiPatientIdentity(patient);
@@ -14350,7 +14358,7 @@ function aiPatientOptions(patients, planner, chartMinutes) {
   });
   // 枝番まで一致する場合は別人の情報が混ざらないよう両方を除外。
   return entries.filter(({ code }) => counts.get(code) === 1).map(({ key, code, patient }) => {
-    const target = isRoundTarget(patient);
+    const target = !roundsOff && isRoundTarget(patient);
     const chartDone = target ? isCheckedToday(patient, 'chart') : null;
     const tasks = (patient.tasks || []).filter(isActionableTask).map(task => ({
       type: TASK_TYPES.find(t => t.id === task.type)?.label || 'その他',
@@ -14691,6 +14699,209 @@ function AiCenter({ sync, state, setState, work, daily, general, load, patientOp
     (busy || info) && h('div', { role: 'status' }, busy ? '処理中…' : info)),
     h('div', { key: tab, style: { overflowY: 'auto', padding: 4 } }, ({ 受信箱: inbox, 送信: output, '計画・履歴': log, 接続: setup })[tab])));
 }
+// 朝と夜の一枚絵。会話は端末内で組み立て、作画先に業務データを渡さない。
+const STILL_KEY = 'peitori-still-local-v1';
+function stillLines(slot, date, record) {
+  const late = record?.time && (record.time >= '20:00' || record.time < '06:00');
+  const n = Number(date.slice(-2)) % 3;
+  const morning = [
+    ['ほら、こっちだ。朝の一杯くらい、座って飲んでいけ。', '君の分も淹れておいた。……砂糖は、こちらに。'],
+    ['この地図、どこから見る？　俺なら、まず帰り道だな。', '珍しく意見が合いましたね、ユシュカ様。'],
+    ['パンを半分にした。好きな方を取れ。', '……大きい方を君の前に置いた時点で、答えは決まっているようだな。']
+  ][n];
+  const evening = [
+    ['見ろよ。街に灯りがともり始めたぞ。', 'あの窓の一つひとつに、帰ってくる人がいるんだろうな。'],
+    ['その椅子、空けといたぞ。火に近い方だ。', 'ユシュカ様が、さっきから三度も薪を足しておられた。'],
+    ['もう少し遠回りしていくか。今夜は星がよく見える。', 'では私もお供しよう。今夜くらいは、時計をしまっておくよ。']
+  ][n];
+  const am = slot === 'am';
+  const [first, reply] = am ? morning : evening;
+  const report = record && (am ? '昨日は' : '今日は') + record.count + '件。' +
+    (record.time ? record.time + 'に仕事を終えたんだな。' : 'よくここまで進めたな。');
+  return [
+    ['ユシュカ', first], ['ナジーン', reply],
+    ...(report ? [['ナジーン', report + (late && am ? ' 少しは眠れたか？' : '')]] : []),
+    ['ユシュカ', am ? late ? '昨日の分まで急ぐなよ。今日はちゃんと休憩を取れ。' :
+      ['さて、今日は何から始める？', 'まずは手近な一件からだ。付き合うぞ。', '腹ごしらえが済んだら、ぼちぼち行くか。'][n] :
+      late ? 'こんな時間までよくやった。もう帰ろうぜ。' : ['お疲れさん。お前も、帰ろうぜ。', 'あとは明日の俺たちに任せろ。', 'よし、今日はここまでだ。'][n]]
+  ];
+}
+async function stillRequest(config, action, date, slot) {
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(config.url) ||
+    !/^[a-f0-9-]{72}$/i.test(config.token)) return { error: 'auth' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90000);
+  try {
+    const res = await fetch(config.url, { method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer',
+      body: JSON.stringify({ action, date, slot, token: config.token }), signal: controller.signal });
+    if (!res.ok) throw Error();
+    return await res.json();
+  } catch { return { error: 'service' }; }
+  finally { clearTimeout(timer); }
+}
+const STILL_PAIRS = [
+  ['ユシュカとナジーン', 'yushka purple_adjutant'],
+  ['ナディアとジーン', 'red_antler_girl bat_wing_girl'],
+  ['ロキとローラ', 'loki_laura'],
+  ['グレイとサングレイル', 'gray sangrail'],
+  ['シンとリリカ', 'shin_lilika'],
+  ['エストとユーフィ', 'blue_white_girl yufi'],
+  ['マリスとクリム', 'maris_crim']
+];
+function stillPairIndex_(date, slot) {
+  const days = (Date.parse(date + 'T00:00:00Z') - Date.UTC(2026, 11, 29)) / 86400000;
+  return ((days * 2 + (slot === 'pm' ? 1 : 0)) % 7 + 7) % 7;
+}
+
+const STILL_TALKS = [
+  null,
+  [['あっ、窓のとこ！ ちっちゃい鳥が来てるよ！', 'おはようございます。ぼくたちより早起きですね。', 'じゃ、あたしたちも一個だけ始めよっか！'],
+    ['星、もう十二こ見つけたよ！', 'ナディア、あの星はさっきも数えましたよ。', 'えへへ。続きはあしたね。おやすみ！']],
+  [['庭を抜ければ、近道になるはずです。', 'まあ、朝露が光って……。少しゆっくり参りませんか？', 'では、歩幅を合わせます。最初の角まで、ご一緒に。'],
+    ['足元を照らします。段差が一つあります。', 'ありがとう、ロキ。あなたも、今日一日お疲れさまでした。', '……お疲れさまでした。これで、合っていますか。']],
+  [['おい、この地図、道が一本多くないか？', 'グレイ。それ、昨日のパンくずだよ。', '……よし。道は決まったな。まず一歩だ！'],
+    ['川の中にも、もう一つ街があるみたいだな。', 'うん。僕、この橋からの眺めが好きなんだ。', '今日もよくやったな。のんびり帰ろうぜ。']],
+  [['（そっと足を止め、枝の先を指さす）', 'あっ、小鳥！ しーっ……あたし、静かにできるよ。', '……ふふっ。今日はそーっと始めよっか。'],
+    ['（毛布を広げ、隣の席を軽くたたく）', 'あたしも入っていいの？ ……あったかい！', 'ほら、こっちも空いてるよ。もう休も！']],
+  [['この押し花、しおりにちょうどいいですね。', 'あの……わたし、昨日の続き、覚えてます。ここです。', 'ありがとう。では、ここから一つずつ。'],
+    ['今日のページは、ここまでにしましょうか。', 'はい。……あなたの分も、お茶をいれました。', '温かいうちに、ひと息つきましょう。']],
+  [['クリム、味見にしては大きなお皿ですね。', 'マリスさん、僕、朝ごはんも兼ねてますから！', 'ふふ。食べ終えたら、一つずつ始めましょう。'],
+    ['いい香り。今夜は何を作ったの？', '僕の特製シチューですよ。寄り道した甲斐があったでしょ？', 'ええ。今日はここまでにして、みんなでいただきましょう。']]
+];
+
+function pairDialogue(pair, slot, record) {
+  const names = STILL_PAIRS[pair][0].split('と');
+  const am = slot === 'am';
+  const [a, b, c] = STILL_TALKS[pair][am ? 0 : 1];
+  const result = [[names[0], a], [names[1], b]];
+  if (record) result.push(['旅の記録', (am ? '昨日' : '今日') + 'は' + record.count + '件。' + (record.time ? record.time + 'に終了。' : '')]);
+  return [...result, [names[pair === 4 ? 1 : 0], c]];
+}
+
+function StillGallery({ scene, setScene, records, config, saveConfig, day }) {
+  const h = React.createElement;
+  const [pos, setPos] = React.useState(0);
+  const [settings, setSettings] = React.useState(config);
+  const [message, setMessage] = React.useState('');
+  const pair = scene.pair ?? stillPairIndex_(scene.date || day, scene.slot);
+  const [title, assets] = STILL_PAIRS[pair];
+  const [missing, setMissing] = React.useState(false);
+  const [art, setArt] = React.useState(scene.pair != null ? '' : scene.breakfast ? 'patient_triage_vendor/still-breakfast-v2.jpg' : scene.slot === 'am' && scene.date === '2026-12-29' ? 'patient_triage_vendor/still-morning-20261229.jpg' : '');
+  const [busy, setBusy] = React.useState(false);
+  const close = () => setScene(null);
+  const button = (text, fn, props = {}) => h('button', { type: 'button', className: 'btn-sm', style: {
+    ...patientToolStyle, minHeight: 40, whiteSpace: 'normal' }, onClick: fn, ...props }, text);
+  const { slot, date = day, preview } = scene;
+  const am = slot === 'am';
+  const record = records[am ? addDaysStr(date, -1) : date];
+  const lines = scene.breakfast ? [
+    ['ユシュカ', 'ほら、口開けろ。焼きたてだぞ。'],
+    ['ナジーン', '……ユシュカ。書類にパンくずが落ちている。'],
+    ['ユシュカ', 'じゃあ、そいつを置けば解決だな。'],
+    ['ナジーン', '……まったく。お前の分の紅茶も、冷めるぞ。']
+  ] : pair ? pairDialogue(pair, slot, record) : stillLines(slot, date, record);
+  const i = Math.min(pos, lines.length - 1);
+  const [name, line] = lines[i];
+  const describe = r => ({
+    auth: '専用URLと接続コードを確認してください', key: '作画用キーが未設定です',
+    missing: '保存された絵はありません', reserved: '生成中または本日分は受付済みです。後で回想から確認できます',
+    budget: '今月の生成枠を使い切りました', service: '作画サーバーに接続できません',
+    api: '画像生成に失敗しました', busy: 'ほかの端末で受付中です', format: '画像を取得できません', date: '日付を確認してください'
+  })[r.error] || (r.error ? '生成できませんでした' : '');
+  React.useEffect(() => {
+    let active = true;
+    if (am && !preview && !scene.album) saveLocal('peitori-morning', date);
+    if (slot && scene.pair == null && !art && config.url) {
+      setMessage(config.generate && !preview ? '一枚絵を準備中…' : '保存した絵を確認中…');
+      stillRequest(config, config.generate && !preview ? 'generate' : 'read', date, slot).then(r => {
+        if (!active) return;
+        if ((r.pair ?? 0) === pair && typeof r.jpg === 'string' && r.jpg.startsWith('/9j/')) setArt('data:image/jpeg;base64,' + r.jpg);
+        if (r.error === 'missing' && (!config.generate || preview)) {
+          setMissing(true);
+          setMessage('保存画像なし・立ち絵で再生中');
+        } else setMessage(describe(r));
+      });
+    }
+    return () => { active = false; };
+  }, []);
+  React.useEffect(() => {
+    const escape = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    document.addEventListener('keydown', escape, true);
+    return () => document.removeEventListener('keydown', escape, true);
+  }, []);
+  const leave = () => scene.album ? setScene({}) : close();
+  const recoverMorning = async () => {
+    if (busy || date !== todayStr() || !window.confirm('今朝の一枚絵をGoogleで生成しますか？ 新規作画は有料で、失敗時も予算枠を25円分使います。保存済みなら再利用します。')) return;
+    setBusy(true);
+    setMessage('一枚絵を準備中…');
+    const r = await stillRequest(config, 'generate', date, 'am');
+    setBusy(false);
+    if ((r.pair ?? 0) === pair && typeof r.jpg === 'string' && r.jpg.startsWith('/9j/')) {
+      setArt('data:image/jpeg;base64,' + r.jpg);
+      setMissing(false);
+      setMessage('');
+    } else setMessage(describe(r) || '画像を確認できませんでした');
+  };
+  const next = () => i === lines.length - 1 ? leave() : setPos(i + 1);
+  const header = h('div', { className: 'still-row' }, h('strong', null, slot ?
+    (am ? '朝のひととき' : '一日の終わり') + '　' + date.slice(5).replace('-', '/') : '📖 ふたりの回想録'),
+    button(slot ? 'スキップ ✕' : '閉じる ✕', leave, { autoFocus: true }));
+  const open = (date, slot) => setScene({ date, slot, preview: true, album: true });
+  const checkbox = (key, label) => h('label', { style: { display: 'flex', gap: 8, alignItems: 'center', minHeight: 38 } },
+    h('input', { type: 'checkbox', checked: !!settings[key], onChange: e => setSettings({ ...settings, [key]: e.target.checked }) }), label);
+  const field = (key, label) => h('label', null, label, h('input', { className: 'inp', type: key === 'token' ? 'password' : 'url',
+    autoComplete: 'off', style: { width: '100%', fontSize: 16 }, value: settings[key] || '',
+    onChange: e => setSettings({ ...settings, [key]: e.target.value.trim(), generate: false }) }));
+  const save = async () => {
+    setBusy(true);
+    const r = settings.url || settings.token || settings.generate ? await stillRequest(settings, 'status') : {};
+    setBusy(false);
+    if (r.error || (settings.url && !Number.isFinite(r.reserved))) return setMessage(describe(r) || '専用の接続先を確認してください');
+    if (!saveConfig(settings)) return setMessage('端末に保存できませんでした');
+    setMessage('保存しました' + (r.month ? ' ｜ ' + r.month + ' 予算計上 ' + r.reserved + ' / 1,000円' : ''));
+  };
+  return h('div', { className: 'dialog-bg still-bg' },
+    h('section', { className: 'still-window', role: 'dialog', 'aria-modal': true, 'aria-label': 'ふたりの回想録' }, header,
+      slot ? h(React.Fragment, null,
+        h('div', { className: 'still-picture ' + slot, onClick: next },
+          art ? h('img', { className: 'still-art', src: art, alt: title, onError: () => setArt('') }) :
+          h(React.Fragment, null, h('div', { className: 'still-arch' }),
+            assets.split(' ').map((asset, j) => h('img', {
+              key: asset, className: 'still-actor ' + (j ? 'right' : 'left'),
+              style: assets.includes(' ') ? (pair === 1 ? { height: '78%', width: '50%' } : {}) : { width: '100%', height: '98%' },
+              src: 'chibi_split_pngs/' + asset + '_01_neutral.png', alt: assets.includes(' ') ? title.split('と')[j] : title
+            })))),
+        h('button', { type: 'button', className: 'still-speech', onClick: next, 'aria-live': 'polite' },
+          h('b', null, name), h('span', null, line), h('small', null, (i + 1) + ' / ' + lines.length + (i === lines.length - 1 ? '　閉じる ✓' : '　次へ ▼'))),
+        h('div', { className: 'still-row' }, button('◀ 戻る', () => setPos(i - 1), { disabled: !i }), h('small', null, message)),
+        missing && am && preview && date === day && button('今朝の一枚絵を生成（有料）', recoverMorning, { disabled: busy })) :
+      h('div', { className: 'still-settings' },
+        h('small', null, '保存済み ｜ 自動表示 ' + (config.enabled ? 'オン' : 'オフ') +
+          ' ／ 有料の自動生成 ' + (config.generate ? 'オン' : 'オフ')),
+        h('small', null, '今朝 ｜ ' + (loadLocal('peitori-morning') === day ? '表示済み' : records[day] ? '業務終了済み' : '未表示')),
+        h('div', { className: 'still-row' }, button('☀ 今朝の回想', () => open(day, 'am')), button('☾ 夜を試す', () => open(day, 'pm'))),
+        h('details', null, h('summary', null, '登場人物を選んで試す ｜ 全7組・立ち絵'),
+          STILL_PAIRS.map(([label], pair) => h('div', { key: label },
+            h('div', { className: 'still-row' }, h('span', { style: { flex: 1 } }, label),
+              ...['am', 'pm'].map(slot => button(slot === 'am' ? '朝' : '夜',
+                () => setScene({ pair, slot, date: day, preview: true, album: true }),
+                { key: slot, 'aria-label': label + (slot === 'am' ? 'の朝' : 'の夜') })))))),
+        button('✦ 焼きたてのうちに ｜ ユシュカとナジーン', () => setScene({ date: '2026-12-29', slot: 'am', preview: true, album: true, breakfast: true })),
+        button('✦ 花咲く中庭で朝食を ｜ ユシュカとナジーン', () => open('2026-12-29', 'am')),
+        h('small', null, '回想の再生は無料です。今朝の画像がない場合のみ、確認後に有料で作画できます。'),
+        h('strong', null, '記録のある日 ｜ 最近の31日分'),
+        ...Object.keys(records).sort().reverse().slice(0, 31).map(d => h('div', { key: d, className: 'still-row' },
+          h('span', null, d.slice(5) + '　' + records[d].count + '件'), button('朝', () => open(d, 'am')), button('夜', () => open(d, 'pm')))),
+        h('strong', null, 'この端末の設定'), checkbox('enabled', '朝の初回と「今日はおしまい」で表示'),
+        h('details', null, h('summary', null, 'Googleで一枚絵を生成 ｜ 接続と設定'),
+          h('p', null, '専用GASのみ。同期用URLやGoogleのAPIキーは入力しないでください。端末には作画用の接続コードを保存します。'),
+          field('url', '作画用ウェブアプリURL'), field('token', 'STILL_TOKEN'),
+          checkbox('generate', '自動表示時に有料の画像生成を許可'),
+          h('small', null, '同じGASで月40回まで。1回25円換算で1,000円分。実際の請求額は為替・料金により変わります。失敗時も枠を消費します。'),
+          button('接続解除', () => { const clean = { enabled: settings.enabled, generate: false }; if (saveConfig(clean)) { setSettings(clean); setMessage('接続を解除しました'); } })),
+        button(JSON.stringify(settings) !== JSON.stringify(config) ? '変更を保存（未保存）' : '設定を保存', save, { disabled: busy }), h('div', { role: 'status' }, message))));
+}
+
 function PatientTriage() {
   const {
     useState,
@@ -15434,7 +15645,19 @@ function PatientTriage() {
     if (wardOnly) return sub.filter(p => getPri(p) !== 'er');
     return sub;
   }, [sortedPatients, erOnly, wardOnly, isDailyMode]);
-  const checkTargets = useMemo(() => isDailyMode ? [] : activePatients.filter(isRoundTarget), [activePatients, isDailyMode]);
+  const chartTaskDay = todayStr();
+  const roundsOff = planner.roundsOffDay === chartTaskDay;
+  const setRoundsOff = off => patchPlanner({ roundsOffDay: off ? todayStr() : '' });
+  const previousRoundsOff = React.useRef(roundsOff);
+  useEffect(() => {
+    const restored = previousRoundsOff.current && !roundsOff;
+    previousRoundsOff.current = roundsOff;
+    if (restored && spotlightMode && suggestion?.empty) setSuggestion(null);
+    if (!roundsOff) return;
+    setCheckMode(mode => mode === 'discharge' ? mode : '');
+    if (!spotlightMode && suggestion?.task?.chartTask) setSuggestion(null);
+  }, [roundsOff, spotlightMode, suggestion]);
+  const checkTargets = useMemo(() => isDailyMode || roundsOff ? [] : activePatients.filter(isRoundTarget), [activePatients, isDailyMode, roundsOff]);
   const dischargeMode = !isDailyMode && checkMode === 'discharge';
   const dischargeTargets = useMemo(() => primaryPatients.filter(p => dischargeVisible(p) && isRoundTarget(p))
     .sort((a, b) => dischargeRank(a) - dischargeRank(b)), [primaryPatients]);
@@ -15470,8 +15693,7 @@ function PatientTriage() {
     patientAlerts: getPatientAlerts(p)
   }))), [activePatients]);
   // 次の一手に混ぜる「カルテを書く」。ぺいとりの受け持ち(予定入院・サブを除く)で、今日まだカルテチェックが付いていない患者ぶん
-  const chartTaskDay = todayStr();
-  const chartTasks = useMemo(() => isDailyMode ? [] : activePatients.filter(p => isRoundTarget(p) && p.role !== 'sub' && !isCheckedToday(p, 'chart')).map(p => ({
+  const chartTasks = useMemo(() => isDailyMode || roundsOff ? [] : activePatients.filter(p => isRoundTarget(p) && p.role !== 'sub' && !isCheckedToday(p, 'chart')).map(p => ({
     id: CHART_TASK_PREFIX + p.id,
     title: '📝 カルテを開いて書く',
     type: 'docs',
@@ -15485,7 +15707,7 @@ function PatientTriage() {
     patientSub: false,
     patientPlanned: false,
     patientAlerts: getPatientAlerts(p)
-  })), [activePatients, isDailyMode, chartTaskDay, chartMinutes]);
+  })), [activePatients, isDailyMode, chartTaskDay, chartMinutes, roundsOff]);
   const chartSnoozeRef = React.useRef({});
   const visibleFlatTasks = useMemo(() => erOnly && !isDailyMode ? flatTasks.filter(t => t.patientPriority === 'er') : wardOnly && !isDailyMode ? flatTasks.filter(t => t.patientPriority !== 'er') : flatTasks, [flatTasks, erOnly, wardOnly, isDailyMode]);
   const stuckTasks = useMemo(() => flatTasks.filter(t => t.status === 'stuck'), [flatTasks]);
@@ -15493,7 +15715,7 @@ function PatientTriage() {
   const remainingPatientTasks = useMemo(() => [...visibleFlatTasks.filter(isActionableTask), ...visibleCharts].sort((a, b) => Number(a.patientSub) - Number(b.patientSub)), [visibleFlatTasks, visibleCharts]);
   const remainingGeneralTasks = useMemo(() => erOnly && !isDailyMode ? [] : activeGeneralTasks.filter(isActionableTask), [activeGeneralTasks, erOnly, isDailyMode]);
   const remainingCount = remainingPatientTasks.length + remainingGeneralTasks.length;
-  const remainingSummary = '患者タスク ' + (remainingPatientTasks.length - visibleCharts.length) + '件・カルテ ' + visibleCharts.length + '件・一般 ' + remainingGeneralTasks.length + '件';
+  const remainingSummary = '患者タスク ' + (remainingPatientTasks.length - visibleCharts.length) + (roundsOff ? '件・一般 ' : '件・カルテ ' + visibleCharts.length + '件・一般 ') + remainingGeneralTasks.length + '件';
   const minutesFor = t => isDailyMode ? estimateMinutes(t) : plannedMinutes(t, planner);
   const remainingMinutes = [...remainingPatientTasks, ...remainingGeneralTasks].reduce((sum, t) => sum + minutesFor(t), 0);
   const stale = useMemo(() => [...flatTasks, ...activeGeneralTasks.map(t => ({ ...t, general: true }))].filter(t => t.status !== 'done' && !isFutureReserved(t)).map(t => ({
@@ -15657,6 +15879,7 @@ function PatientTriage() {
     closedPatientTasks: cloneForUndo(closedPatientTasks),
     lastDoneItems: cloneForUndo(lastDoneItems),
     endDayLogs: cloneForUndo(endDayLogs),
+    stillRecords: planner.stillRecords,
     rewards: cloneForUndo(rewards),
     pendingPatients: cloneForUndo(pendingPatients),
     caseMemos: cloneForUndo(caseMemos),
@@ -15686,6 +15909,7 @@ function PatientTriage() {
     setPatientLinks(Array.isArray(undoEntry.patientLinks) ? undoEntry.patientLinks : []);
     setClosedPatientTasks(Array.isArray(undoEntry.closedPatientTasks) ? undoEntry.closedPatientTasks : []);
     setLastDoneItems(Array.isArray(undoEntry.lastDoneItems) ? undoEntry.lastDoneItems : DEFAULT_LAST_DONE_ITEMS);
+    if (undoEntry.stillRecords) patchPlanner({ stillRecords: undoEntry.stillRecords });
     setEndDayLogs(Array.isArray(undoEntry.endDayLogs) ? undoEntry.endDayLogs : []);
     setRewards(Array.isArray(undoEntry.rewards) ? undoEntry.rewards : []);
     setPendingPatients(Array.isArray(undoEntry.pendingPatients) ? undoEntry.pendingPatients : []);
@@ -16511,8 +16735,54 @@ function PatientTriage() {
     } = prev;
     return rest;
   });
-  // 今日の業務終了ログがあれば、もう出したあとなので出さない
-
+  const [stillConfig, setStillConfig] = useState(() => ({ enabled: true, ...loadLocal(STILL_KEY) }));
+  useEffect(() => {
+    if (!window.Capacitor?.isNativePlatform?.() || loadLocal(STILL_KEY)?.url) return;
+    const bridge = window.Capacitor.Plugins?.PeitoriDrive;
+    if (!bridge) return;
+    bridge.takeStillSetup().then(async ({ url, token }) => {
+      if (!url || !token || loadLocal(STILL_KEY)?.url) return;
+      const next = { enabled: true, ...loadLocal(STILL_KEY), url, token, generate: false };
+      if (!saveLocal(STILL_KEY, next)) return;
+      setStillConfig(next);
+      const result = await stillRequest(next, 'status');
+      if (Number.isFinite(result.reserved)) saveLocal('peitori-still-verified', { month: result.month, reserved: result.reserved, at: Date.now() });
+    }).catch(() => {});
+  }, []);
+  const [stillScene, setStillScene] = useState(null);
+  const [, refreshStillDay] = useState(todayStr);
+  useEffect(() => {
+    const resume = () => { if (!document.hidden) refreshStillDay(todayStr()); };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('pageshow', resume);
+    return () => {
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('pageshow', resume);
+    };
+  }, []);
+  const stillDay = todayStr();
+  const stillRecords = { ...planner.stillRecords };
+  for (const log of endDayLogs) {
+    if (log.mode !== 'daily' && log.endedTime) stillRecords[log.date] = { time: log.endedTime, count: log.count };
+  }
+  useEffect(() => {
+    if (!loaded || isDailyMode || isWorkMode || !stillConfig.enabled || stillScene || endDayCelebrate || endDayConfirm ||
+        loadLocal('peitori-morning') === stillDay || stillRecords[stillDay]) return;
+    const show = () => {
+      if (document.hidden || stillDay !== todayStr()) return;
+      if (document.querySelector('input:focus, textarea:focus, [contenteditable=true]:focus') ||
+          Array.from(document.querySelectorAll('.dialog-bg, [aria-modal="true"]')).some(el => el.getClientRects().length)) {
+        clearTimeout(t);
+        t = setTimeout(show, 700);
+        return;
+      }
+      if (loadLocal('peitori-morning') === stillDay) return;
+      setStillScene(current => current || { date: stillDay, slot: 'am' });
+    };
+    let t = setTimeout(show, 450);
+    document.addEventListener('visibilitychange', show);
+    return () => { clearTimeout(t); document.removeEventListener('visibilitychange', show); };
+  }, [loaded, isDailyMode, isWorkMode, stillDay, stillConfig.enabled, stillScene, endDayCelebrate, endDayConfirm, endDayLogs]);
   const lastPatientEndTime = endDayLogs.filter(log => log && log.date < todayStr() && endDayMode(log.mode) === 'patient' && log.endedTime).sort((a, b) => a.date.localeCompare(b.date)).pop()?.endedTime || '';
   const nowDate = new Date(now);
   const leaveBarVisible = !endedPatientToday && !hearth.duty?.[todayStr()] && (leaveActive ? true : !leaveState && nowDate.getHours() * 60 + nowDate.getMinutes() >= LEAVE_PROMPT_FROM_MINUTES);
@@ -16773,6 +17043,15 @@ function PatientTriage() {
     setScheduledEvents(prev => prev.filter(e => !(e.status === 'done' && (!e.scheduledDate || e.scheduledDate === stamp))));
     if (suggestion?.task?.status === 'done') setSuggestion(null);
     showToast(isDailyMode ? `今日はおやすみ。完了タスク ${total}件を片づけました。` : `${endedTime}に今日はおしまい。完了タスク ${total}件を片づけました。`);
+    if (!isDailyMode) {
+      const previous = endDayLogs.find(log => log.date === stamp && endDayMode(log.mode) === 'patient');
+      const records = { ...stillRecords, [stamp]: { time: endedTime, count: (previous?.count || 0) + entry.count } };
+      patchPlanner({ stillRecords: Object.fromEntries(Object.keys(records).sort().slice(-32).map(day => [day, records[day]])) });
+      if (stillConfig.enabled) {
+        setStillScene({ date: stamp, slot: 'pm' });
+        return;
+      }
+    }
     setEndDayCelebrate({
       count: total,
       endedTime,
@@ -16943,14 +17222,14 @@ function PatientTriage() {
         patients: watchPatients,
         generalTasks: activeGeneralTasks,
         doneToday: doneTaskCount,
-        remaining: watchRemaining,
+        remaining: watchRemaining, roundsOff,
         runningTask
       })
     }));
     window.addEventListener('patient-triage-native-ready', dispatchWatchState);
     dispatchWatchState();
     return () => window.removeEventListener('patient-triage-native-ready', dispatchWatchState);
-  }, [loaded, nativeNotificationsAvailable, appMode, activePatients, activeGeneralTasks, doneTaskCount, openGeneralCount, runningTask]);
+  }, [loaded, nativeNotificationsAvailable, appMode, activePatients, activeGeneralTasks, doneTaskCount, openGeneralCount, runningTask, roundsOff]);
   useEffect(() => {
     if (!loaded || !nativeNotificationsAvailable) return;
     let timer = null;
@@ -16980,7 +17259,7 @@ function PatientTriage() {
   }, [loaded, nativeNotificationsAvailable, appMode, patients, dailyPatients, generalTasks, dailyGeneralTasks, scheduledEvents, closedPatientTasks, coachCast, scheduleDate]);
   useEffect(() => {
     if (!loaded || !nativeNotificationsAvailable) return;
-    const onWatchCommand = event => {
+    const onWatchCommand = (event, skipRounds = false) => {
       const detail = event.detail || {};
       const operationId = String(detail.operationId || '');
       const respond = status => window.dispatchEvent(new CustomEvent('patient-triage-watch-command-result', {
@@ -17027,6 +17306,10 @@ function PatientTriage() {
         respond('applied');
         return;
       }
+      if (skipRounds && ['mark_round_checked', 'toggle_round_check'].includes(detail.type)) {
+        respond('rejected');
+        return;
+      }
       if (detail.type === 'mark_round_checked') {
         const patientId = String(detail.patientId || '');
         const patient = patients.find(p => p.id === patientId && isRoundTarget(p));
@@ -17048,9 +17331,10 @@ function PatientTriage() {
       }
       respond('rejected');
     };
-    window.addEventListener('patient-triage-watch-command', onWatchCommand);
-    return () => window.removeEventListener('patient-triage-watch-command', onWatchCommand);
-  }, [loaded, nativeNotificationsAvailable, activePatients, activeGeneralTasks, patients, runningTask]);
+    const handleCommand = event => onWatchCommand(event, roundsOff);
+    window.addEventListener('patient-triage-watch-command', handleCommand);
+    return () => window.removeEventListener('patient-triage-watch-command', handleCommand);
+  }, [loaded, nativeNotificationsAvailable, activePatients, activeGeneralTasks, patients, runningTask, roundsOff]);
   const addScheduledEvent = () => {
     const title = (scheduledForm.title || '').trim();
     const scheduledTime = scheduledForm.scheduledTime;
@@ -18579,16 +18863,16 @@ function PatientTriage() {
   };
   const aiLoad = () => {
     const tasks = [...patients.flatMap(p => p.tasks || []), ...generalTasks].filter(isActionableTask);
-    const charts = patients.filter(p => isRoundTarget(p) && !isCheckedToday(p, 'chart')).length;
+    const charts = roundsOff ? 0 : patients.filter(p => isRoundTarget(p) && !isCheckedToday(p, 'chart')).length;
     return { count: tasks.length + charts, minutes: tasks.reduce((sum, t) => sum + plannedMinutes(t, planner), charts * Number(chartMinutes)), leave: leaveActive?.time || '' };
   };
   const todayData = useMemo(() => ({
     work: workItems.filter(t => !['done', 'abandoned'].includes(t.status)),
     daily: dailyGeneralTasks.filter(t => t.status !== 'done'),
     plans: exchange.plans,
-    patientOptions: aiPatientOptions(patients, planner, chartMinutes),
+    patientOptions: aiPatientOptions(patients, planner, chartMinutes, roundsOff),
     load: aiLoad()
-  }), [patients, planner, chartMinutes, generalTasks, workItems, dailyGeneralTasks, exchange.plans, leaveActive?.time, now]);
+  }), [patients, planner, chartMinutes, generalTasks, workItems, dailyGeneralTasks, exchange.plans, leaveActive?.time, now, roundsOff]);
   const patientCodes = useMemo(() => new Map(todayData.patientOptions.map(row => [row.key, row.code])), [todayData.patientOptions]);
   const todaySync = useTodaySync(loaded, todayData);
   const appTitle = isWorkMode ? 'わーとり！' : isDailyMode ? 'でいとり！' : 'ぺいとり！';
@@ -18629,7 +18913,7 @@ function PatientTriage() {
     spotlight: !!spotlightPatientId && p.id === spotlightPatientId,
     spotlightTaskId: p.id === spotlightPatientId ? spotlightTaskId : '',
     onToggleChecked: () => toggleChecked(checkMode, p.id),
-    onToggleCheck: !isDailyMode ? kind => toggleChecked(kind, p.id) : null,
+    onToggleCheck: !isDailyMode && !roundsOff ? kind => toggleChecked(kind, p.id) : null,
     onRename: name => renamePatient(p.id, name),
     onMemoChange: memo => updatePatientMemo(p.id, memo),
     templates: templates,
@@ -18696,7 +18980,14 @@ function PatientTriage() {
       maxWidth: 720,
       margin: '0 auto'
     }
-  }, undoEntry && !patientEnergyMode && !spotlightActive && React.createElement("button", {
+  }, stillScene && !isDailyMode && !isWorkMode && React.createElement(StillGallery, {
+    key: stillScene.slot || 'album', scene: stillScene, setScene: setStillScene, records: stillRecords,
+    config: stillConfig, day: stillDay, saveConfig: value => {
+      if (!saveLocal(STILL_KEY, value)) return false;
+      setStillConfig(value);
+      return true;
+    }
+  }), undoEntry && !patientEnergyMode && !spotlightActive && React.createElement("button", {
     className: "btn-ghost",
     onClick: undoLast,
     title: `${undoEntry.label || '直前の操作'}を元に戻す`,
@@ -19071,6 +19362,7 @@ function PatientTriage() {
     selectedId: energyPatientId,
     onSelect: id => { setEnergyPatientId(id); setPatientEnergyMode(true); },
     onExit: () => setPatientEnergyMode(false),
+    roundsOff,
     onCheck: (kind, id) => { rememberUndo('患者チェック'); toggleChecked(kind, id); },
     onDone: completeTask,
     onResume: (pid, tid) => { rememberUndo('保留を今日に戻す'); updateTask(pid, tid, { status: 'todo' }); },
@@ -19120,7 +19412,10 @@ function PatientTriage() {
     "aria-pressed": erOnly,
     title: erOnly ? "\u60A3\u8005\u8868\u793A\u3068\u6B21\u306E\u4E00\u624B\u3092ER\u306E\u307F\u306B\u7D5E\u308A\u8FBC\u307F\u4E2D" : "\u60A3\u8005\u8868\u793A\u3068\u6B21\u306E\u4E00\u624B\u3092ER\u306E\u307F\u306B\u7D5E\u308A\u8FBC\u3080",
     style: filterButtonStyle(erOnly)
-  }, "ER"), !isDailyMode && ['round', 'chart'].map(kind => {
+  }, "ER"), !isDailyMode && roundsOff && React.createElement('button', {
+    className: 'btn-ghost btn-ghost-active', onClick: () => setRemainingTaskDialogOpen(true),
+    title: 'タスク一覧で設定を変更'
+  }, '回診・カルテなし'), !isDailyMode && !roundsOff && ['round', 'chart'].map(kind => {
     const meta = PATIENT_CHECK_MODES[kind];
     const active = checkMode === kind;
     return React.createElement("button", {
@@ -19468,6 +19763,8 @@ function PatientTriage() {
   }, React.createElement('button', {
     className: 'btn-sm', style: { ...patientToolStyle, minHeight: 36, whiteSpace: 'normal', flexWrap: 'wrap' }, onClick: () => setPlannerView({})
   }, '🧠 脳内退避' + (planner.inbox.trim() ? ' ●' : '') + ' ｜ 3日以上 ' + stale.length + '件' + ' ｜ 🌙 ' + (planner.note && planner.date < todayStr() ? '昨日までの引き継ぎあり' : '明日の自分へ')),
+  React.createElement('button', { type: 'button', className: 'btn-sm', style: { ...patientToolStyle, minHeight: 36 },
+    onClick: () => setStillScene({}) }, '📖 回想'),
   ...visiblePatients.filter(reviewDue).map(p => React.createElement('button', {
     key: p.id, className: 'btn-sm', style: { ...patientToolStyle, whiteSpace: 'normal', overflowWrap: 'anywhere' }, onClick: () => setPlannerView({ id: p.id })
   }, '🧭 ' + p.name + 'を見直す'))),
@@ -20193,6 +20490,7 @@ function PatientTriage() {
     minutesFor,
     chartMinutes,
     setChartMinutes,
+    roundsOff, setRoundsOff,
     remainingSummary,
     patientTasks: remainingPatientTasks,
     generalTasks: remainingGeneralTasks,
